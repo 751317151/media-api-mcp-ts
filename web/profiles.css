@@ -627,3 +627,56 @@
     display: none;
   }
 }
+
+.curl-import {
+  margin: -5px 0 18px;
+  border-radius: 9px;
+  border: 1px solid #c6ddd3;
+  background: #f4faf7;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.curl-import summary {
+  padding: 11px 14px;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.curl-import summary svg {
+  vertical-align: middle;
+  margin: 0 7px 2px 3px;
+}
+.curl-content,
+.curl-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 14px 14px;
+  line-height: 1.6;
+}
+.curl-content > button {
+  justify-self: start;
+}
+.curl-content textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 12px;
+  border: 1px solid #bccfc7;
+  border-radius: 7px;
+  font: 12px / 1.6 var(--mono);
+  color: var(--ink);
+}
+.curl-summary {
+  background: white;
+  color: var(--ink);
+  border-left: 3px solid var(--accent);
+  gap: 5px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+.curl-content .button-row {
+  flex-wrap: wrap;
+}
+.curl-content .check-line {
+  align-items: start;
+}

@@ -82,6 +82,16 @@ Agent → MCP 工具参数校验 → 项目目录与可写性检查
 - `max_concurrency` 限制单个 MCP 服务进程同时执行的生成、查询、恢复和取消调用，默认 4，范围 1 至 32。每批最多两个下载同时进行。排队时可取消。任务已交给供应商后，断开连接不会替你取消上游任务。多进程的并发额度分别计算，恢复码的占用状态由 SQLite 协调。
 - `history_days` 决定用量保留天数，默认 30，可设置 0 到 365。设为 0 后不再记录，下一次处理生成或恢复时清除历史。`cost_usd` 是每次提交尝试的估计值，按一次请求固定记账，恢复不会新增计费记录。按时长、图片数量、分辨率动态变化的费用请核对服务商账单。
 
+### 同一操作的模型差异
+
+打开控制台高级 JSON，在操作内添加 `model_settings` 数组。参见[完整示例](../examples/model-settings.json)，其中的域名、价格和模型仅作演示。每个 `model` 必须在该操作的默认模型和 `models` 白名单内且只能出现一次。移除模型时同步移除其设置。未覆盖的字段沿用原配置。
+
+- 图像和视频支持默认 `size` 及可选 `sizes`。图片的 `max_count` 限制生成数量，`max_input_images` 限制参考图数量，不能超出上传协议容量。`response_format` 控制图片请求格式。
+- 语音的 `voice` 和 `voices` 控制默认音色和可选音色。尺寸及音色的有效默认值必须在对应列表内。自定义模板需能传递这些字段。
+- `prompt_max` 限制输入长度。`cost_usd` 为每次提交的估算美元金额，`null` 表示价格未知，`0` 表示配置为免费。费用以服务商账单为准。
+- `media_list_models` 的 `model` 和 `tag` 按原文精确匹配，可叠加能力和接口过滤。`default_model` 标记操作默认模型，`enabled:false` 仍可查询但禁止新生成。`configured` 只检查本地凭据，`remote_verified:null` 表示未探测远端。实际测试结果仅代表那一次请求。
+- 预检和生成的 `selection_reason` 区分显式指定接口和模型（`explicit_profile_model`）、只指定接口（`explicit_profile`）、只指定模型（`explicit_model`）、能力默认（`capability_default`）、全局默认（`global_default`）和唯一匹配（`only_match`）。多个接口同名模型优先使用匹配的默认接口，仍有歧义时请指定接口。停用默认模型不会自动切换。
+
 ## 3. 认证和请求体
 
 远端 `base_url` 使用 HTTPS。仅本机 `localhost`、`127.0.0.1`、`[::1]` 允许 HTTP。不要在地址中放入查询字符串、片段、用户名或密钥。`path` 为相对路径。可在路径中用 `{model}` 填写白名单中的模型 ID，或在语音操作用 `{voice}` 填写受限的音色 ID。路径变量使用单花括号，请求体使用双花括号。
@@ -92,6 +102,12 @@ Agent → MCP 工具参数校验 → 项目目录与可写性检查
 | `{"type":"header","header":"X-API-Key"}` | 系统凭据库，指定请求头 |
 | `{"type":"bearer","key_env":"STUDIO_KEY"}` | 环境变量，也可配合 `header` 使用 |
 | `{"type":"none"}` | 不发送认证信息 |
+
+每个操作可以单独设置 `idempotency_header`。仅当服务商文档确认接受 64 位十六进制字符串时，选择 `Idempotency-Key` 或 `X-Idempotency-Key`，不能与认证头同名。省略时关闭。Agent 提供 `request_id` 后，首次生成 POST 才发送由配置路径、项目和请求 ID 派生的摘要。轮询、下载和取消不发送该头。`media_list_models` 中的 `provider_idempotency` 表示已配置，`media_validate_request` 中同名字段表示本次生成是否会带上该头。预检不占用 ID。请勿重复使用旧 ID，服务商保留期可能与本地 7 天不同。
+
+仅任务和结果 GET、素材下载对 HTTP 408、429、500、502、503、504、524 做有限退避。连续失败最多补试两次，基础等待 150、300 毫秒。若有 `Retry-After`，按两者较长的时间等待，超过 5 秒或无法解析时停止本次自动重试。下载取得进展时仍支持 Range 断点续传。总超时和取消信号始终有效。生成与取消请求均不自动重发，结果不明时先查回执和服务商记录。
+
+收到有效的 `Retry-After` 秒数或 HTTP 日期时，服务会在等待前把截止时间写入本次查询或下载的回执。中途断开、重启或换另一个进程恢复时仍须等到该时间。普通任务失败时查看 `retry_after_seconds`，工作流和提前恢复的任务查看 `poll_after_seconds`。用 `media_list_tasks` 查看 `next_poll_at` 和 `expires`，两者均为 Unix 毫秒。等待不会延长回执有效期。
 
 `headers` 只允许固定的 `X-Runway-Version`、`X-API-Version` 和 `Prefer`，用于非敏感协议选项。认证必须单独配置。出站 API 请求禁止重定向，素材下载独立建立连接，不携带上述头和 Cookie。
 

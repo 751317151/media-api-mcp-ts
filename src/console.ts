@@ -20,20 +20,16 @@ import { publishWithSecret } from './core/credentials.js';
 import { fail, IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from './core/errors.js';
 import { discard, outputFolder, workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
+import { assetReference, mediaName } from './media/catalog.js';
 import { inspectFile, inspectImage } from './media/files.js';
 import { modelLookup, providerModels } from './providers/models.js';
 import { presetConfig, presets } from './providers/presets.js';
+import { readTags, taskSnapshot } from './tasks/directory.js';
+import { spending } from './tasks/limits.js';
 import { discover, snapshots } from './tasks/session.js';
+import { readStore } from './tasks/store.js';
 
 const assets = join(import.meta.dirname, 'web');
-function mediaName(name: string, kind: Medium) {
-  if (!/^\d{14}-[\da-f]{8}-[\da-f]{3}-\d+\.[a-z0-9]+$/.test(name)) return false;
-  return {
-    image: /\.(png|jpg|webp)$/,
-    video: /\.(mp4|mov|webm)$/,
-    audio: /\.(mp3|ogg|aac|flac|wav|m4a|webm|weba)$/,
-  }[kind].test(name);
-}
 const revision = (text: string) => createHash('sha256').update(text).digest('hex');
 class Conflict extends Error {}
 
@@ -60,6 +56,7 @@ async function state(root: string, path: string) {
       config: null,
       models: [],
       receipts: [],
+      tasks: [],
       history: { items: [], total: 0, priced: 0, estimated_usd: 0 },
     };
   let original: unknown;
@@ -70,11 +67,14 @@ async function state(root: string, path: string) {
   }
   const cfg = parseConfig(original);
   const info = await discover(cfg, {});
+  const tasks = taskSnapshot(path, root);
   return {
     ...base,
     config: original,
     models: info.models,
-    ...snapshots(path, root),
+    receipts: tasks.map((task) => task.task_id).reverse(),
+    tasks,
+    usage: cfg.budget ? readStore(path, (store) => spending(store)) : undefined,
     history: snapshots(path, root, true, 100, cfg.history_days),
   };
 }
@@ -168,7 +168,8 @@ async function update(req: IncomingMessage, path: string) {
     await discard(lockPath);
   }
 }
-async function gallery(root: string, cfg: Config) {
+async function gallery(root: string, cfg: Config, config: string) {
+  const tags = readTags(config, root);
   const items = [];
   const seen = new Set<string>();
   for (const kind of ['image', 'video', 'audio'] as const) {
@@ -184,7 +185,15 @@ async function gallery(root: string, cfg: Config) {
       if (seen.has(path)) continue;
       seen.add(path);
       const info = await lstat(path).catch(() => null);
-      if (info?.isFile()) items.push({ name, kind, path, bytes: info.size, modified: info.mtimeMs });
+      if (info?.isFile())
+        items.push({
+          name,
+          kind,
+          path,
+          bytes: info.size,
+          modified: info.mtimeMs,
+          tags: tags.get(assetReference(root, path, kind).asset_id) ?? [],
+        });
     }
   }
   return items.sort((a, b) => b.modified - a.modified).slice(0, 120);
@@ -291,7 +300,9 @@ export async function consoleServer(project: string, port = 0, path = configPath
         }
       }
       if (route === '/api/files' && req.method === 'GET')
-        return respond(200, { items: existsSync(path) ? await gallery(root, await loadConfig(path)) : [] });
+        return respond(200, {
+          items: existsSync(path) ? await gallery(root, await loadConfig(path), path) : [],
+        });
       const match = /^\/api\/preview\/(image|audio|video)\/([^/]+)$/.exec(route);
       if (req.method === 'GET' && match?.[2] && mediaName(match[2], match[1] as Medium)) {
         const kind = match[1] as Medium;

@@ -21,6 +21,7 @@ import {
   type Poll,
   type Profile,
   routes,
+  setImageFormat,
   toggleAction,
   updateOperation,
 } from './profile.js';
@@ -459,6 +460,16 @@ function OperationFields({
             />
           )}
           <Field
+            label={`${name}单次估价（美元）`}
+            type="number"
+            min={0}
+            max={100000}
+            step="any"
+            placeholder="未知"
+            value={op.cost_usd}
+            set={(v) => change({ cost_usd: v ? Number(v) : undefined })}
+          />
+          <Field
             label="结果 URL 字段"
             value={op.result?.url ?? 'data.*.url'}
             set={(url) => patchResult({ url })}
@@ -469,6 +480,19 @@ function OperationFields({
             set={(base64) => patchResult({ base64 })}
           />
           <p className="field-help wide">嵌套字段用点号连接，数组用 * 匹配。返回媒体文件时可保留默认值。</p>
+          <Choice
+            label="生成请求幂等头"
+            value={op.idempotency_header ?? ''}
+            options={{
+              '': '关闭',
+              'Idempotency-Key': 'Idempotency-Key',
+              'X-Idempotency-Key': 'X-Idempotency-Key',
+            }}
+            set={(value) => change({ idempotency_header: value || undefined })}
+          />
+          <p className="field-help wide">
+            仅在服务商支持时启用。Agent 提供 request_id 后，首次生成会发送派生键，提交失败不会自动重发。
+          </p>
           {op.body && a !== 'image_to_image' && (
             <p className="field-help wide">
               此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。
@@ -565,7 +589,7 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
                   url: '图片链接 · URL',
                   b64_json: '图片数据 · Base64',
                 }}
-                set={(response_format) => update({ images: { ...p.images, response_format } })}
+                set={(response_format) => update(setImageFormat(p, response_format))}
               />
             </>
           )}

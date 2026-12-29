@@ -6,6 +6,8 @@
 
 默认使用 stdio，客户端按需启动。可选的本机 HTTP 服务与中文管理控制台分别启动。无需运行 Python、Redis 或外部数据库。**没有内置 API 密钥。生成和上传可能收费，正式使用前请确认服务商、数据范围和计费。**
 
+[优化路线图](docs/roadmap.md)
+
 ## 快速开始
 
 在此仓库目录执行。需要 Node.js 24.2.0 及以上版本，建议使用 Node 24 的维护版本。Windows PowerShell 若限制执行 `npm.ps1`，可把下文 `npm` 写成 `npm.cmd`。
@@ -16,7 +18,7 @@ npm run build
 node dist/cli.js self-test
 ```
 
-自检在临时目录启动一个本地模拟 API 和两个独立的 MCP 进程，检查 12 个工具、工作区隔离和重启恢复。它用恢复后的图片完成一次图生图，验证结果另存、原图不变，整个过程只发出两次模拟提交和一次查询。无需配置供应商或提供密钥。成功时看到 `PASS`。
+自检在临时目录启动一个本地模拟 API 和两个独立的 MCP 进程，检查 19 个工具、工作区隔离和重启恢复。它用恢复后的图片完成一次图生图，验证结果另存、原图不变，还会验证工作流重启后用 `recover_only` 只取回结果，重复取回不会提交下一步，随后继续执行并核对文件。合计四次模拟提交和两次查询。无需配置供应商或提供密钥。成功时看到 `PASS`。
 
 如果拿到的是本地 npm 安装包，可以在独立的固定目录中运行 `npm install ./media-api-mcp-ts-0.2.0.tgz`，然后用 `node node_modules/media-api-mcp-ts/dist/cli.js self-test` 验证。下文所有 `node dist/cli.js` 命令相应替换为 `node node_modules/media-api-mcp-ts/dist/cli.js`。安装包包含编译后的服务和控制台，安装依赖时需要 npm 可用。
 
@@ -32,13 +34,30 @@ node dist/cli.js self-test
 
 密码框留空会保留同名同地址的系统凭据。改名、换基础地址后请重新配置凭据。删除接口时会保留系统凭据，如需清理请使用系统凭据管理器。删除最后一个接口时，当前配置会移到 `config.json.bak`。配置会影响所有使用该文件的工作区。
 
+### 从 cURL 示例添加接口
+
+在 **接口配置 → 表单配置 → 添加接口 → 导入 cURL** 粘贴一条 POST 示例。浏览器会在本机解析并清空输入，预览能力、请求地址、模型和认证类型。只点“填入表单”会更新草稿，核对后再点“保存接口”。导入不会执行命令、读取引用的文件或访问服务商。请先把真实密钥替换为占位符。请求头里的密钥、样例提示词和参考图文件名会被丢弃。请在表单中单独配置 API Key 或环境变量。
+
+例如，按提供的梦马请求格式，可以粘贴下面的示例。
+
+```bash
+curl https://mengmaai.pro/v1/images/generations \
+  -H 'Authorization: Bearer YOUR_KEY' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-image-2.6-flare","prompt":"示例","size":"1024x1024","n":1}'
+```
+
+- 已确认同一路径支持 multipart 上传时，勾选“同一路径也支持图生图”。默认最多 1 张参考图，可按服务商限制调整到 4 张。也可直接导入包含 `-F 'image=@example.png'` 或重复 `-F 'image[]=@example.png'` 的请求。实际参考图由 Agent 在调用时指定。
+- 导入器仅保留示例中支持的请求字段，把 `n` 和参考图数量作为本地上限。可在“媒体默认值与超时”里调整图片响应格式，支持 `url`、`b64_json` 或省略该字段。高级 JSON 可修改精简模板。非标准路径可先选“导入能力”。轮询、结果映射和计费需另行核实。
+- 支持不超过 32 KiB 的单条 `curl` 或 `curl.exe`，使用单双引号、反斜杠续行、Bearer 或常见 API Key 请求头、JSON 或 `-F` 表单。带查询参数的地址、重定向、管道、读取外部请求体和未知选项会被拒绝。复杂接口请按[服务商配置说明](docs/providers.md)手动设置。
+
 ### 用参考图生成新图片
 
 日常使用时，Agent 通过 MCP 直接传入已授权的项目图片。以下手动测试可跳过。
 
 1. 打开 **接口配置 → 表单配置**，编辑支持参考图的接口，在“媒体能力”中勾选 **图生图**。已有配置需要手动开启。核对图生图请求路径、模型、参考图格式和数量上限，再点“保存接口”。仅在服务商接受 0 到 1 的 `strength` 参数时启用重绘强度。[请求格式和字段说明](docs/providers.md#图生图的参考图格式)列出了常见配置。
 2. 打开 **接口配置 → 测试接口**，将测试能力设为 **图生图**，选择接口与模型。拖入本机 PNG、JPEG 或 WebP，或从 **项目素材** 预览图片后点“用于接口测试”。最多 4 张，合计不超过 24 MiB。用缩略图上的箭头调整顺序。选择、预览和调整顺序都只在本机进行。
-3. 输入提示词，例如“保留第一张的构图，把天空换成第二张的晚霞”。按模型能力调整输出尺寸、生成数量和其他参数。点 **检查并测试** 后核对发送地址、图片顺序、提示词和参数。只有点 **确认发送测试** 才会向服务商发送原图及其元数据，可能产生费用。
+3. 输入提示词，例如“保留第一张的构图，把天空换成第二张的晚霞”。按模型能力调整输出尺寸、生成数量和其他参数。点 **检查并测试** 后核对发送地址、图片顺序、提示词、参数、轮询路径和结果字段。只有点 **确认发送测试** 才会向服务商发送原图及其元数据，可能产生费用。
 4. 结果另存到项目图片目录。选“用这张图替换参考图”继续修改，原图保留，每轮都需重新确认。若请求中断，先查 **任务与用量** 和服务商记录，避免重复付费。
 
 Agent 先用 `media_list_models` 查询 `{"capability":"image_to_image"}`，再给 `media_generate_image` 传入项目相对路径。`image` 和 `images` 二选一。以下两行是独立的调用示例，第二行假设使用[多媒体示例](examples/multimedia.json)中的参数定义。
@@ -74,6 +93,7 @@ node dist/cli.js doctor
 | `gemini` | 文生图、图生图、单图编辑 | `GEMINI_API_KEY` | [Gemini](examples/gemini.json) |
 | `flux` | 异步文生图、图生图、单图编辑 | `BFL_API_KEY` | [FLUX](examples/flux.json) |
 | `runway` | 文生视频、图生视频 | `RUNWAYML_API_SECRET` | [Runway](examples/runway.json) |
+| `mengma` | 文生图、同路径图生图 | `MENGMA_API_KEY` | [梦马](examples/mengma.json) |
 | `elevenlabs` | 语音、音效、音乐 | `ELEVENLABS_API_KEY` | [ElevenLabs](examples/elevenlabs.json) |
 
 第一个预设成为全局默认。每种能力默认选第一个支持它的预设。也可以用 `profile` 指定服务商，用 `model` 选择已配置的模型。预设按文档编写并经本地模拟接口测试，未调用真实付费 API。请在正式使用前核对当前账号支持的模型、音色、参数和权限。`doctor` 只检查本地配置和凭据可用性。
@@ -125,12 +145,14 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 
 任务取消和恢复由 Agent 工具执行。表单中的密钥只经受保护的本机接口写入系统凭据库，服务不会向浏览器返回已保存的密钥。
 
-## 12 个 MCP 工具
+## 19 个 MCP 工具
+
+在控制台的高级 JSON 中，可用 [model_settings 示例](examples/model-settings.json) 给同一接口的不同模型设置尺寸、数量、价格和标签。例如，Agent 可先用 `media_list_models` 查询 `{"capability":"image","tag":"draft"}`，再用 `media_validate_request` 检查选型原因 `selection_reason` 和费用。`enabled` 表示本地启用，`configured` 表示凭据检查通过，`remote_verified:null` 表示未验证远端权限。默认模型停用时需要显式选用其他模型。
 
 | 工具 | 主要输入 | 行为 |
 | --- | --- | --- |
 | `media_status` | `project_dir` | 本地检查配置、输出目录与恢复码 |
-| `media_list_models` | 可选 `profile`、`capability` | 离线列出配置的模型、参数、限制、异步和取消能力 |
+| `media_list_models` | 可选 `profile`、`capability`、`model`、`tag` | 离线列出配置的模型、参数、限制、异步和取消能力 |
 | `media_generate_image` | `prompt`，可选 `image` 或 `images`、`size`、`n`、`preview` | 带参考图走图生图，省略时走文生图 |
 | `media_edit_image` | `prompt`、`images` | 上传 1 至 4 张项目内图片，具体数量依接口而定 |
 | `media_generate_video` | `prompt`，可选 `image`、`duration`、`size`、`fps` | 无图用文生视频，有图用图生视频 |
@@ -140,9 +162,25 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 | `media_get_task` | `task_id` | 默认查询一次，就绪时下载结果 |
 | `media_recover` | `receipt` | 继续查询或下载已有任务，默认等待，只有 GET |
 | `media_cancel_task` | `task_id` | 仅在接口配置了取消操作且用户已授权时使用，不保证退款 |
+| `media_plan_workflow` | `workflow_id`、`steps` | 离线检查步骤、费用、跨接口传图和恢复状态 |
+| `media_run_workflow` | 原计划参数、`plan_id`，可选 `recover_only`、`allow_cross_profile` | 执行已批准的工作流，或只取回已提交的结果 |
+| `media_list_tasks` | 可选 `status`、`offset`、`limit` | 本地查询可恢复回执、进度、建议查询和过期时间 |
+| `media_set_asset_tags` | `asset_id`、`tags` | 替换本地标签，空数组清除。不会上传或改写素材 |
+| `media_list_assets` | 可选 `kind`、`tag`、`query`、`date_from`、`date_to`、`offset`、`limit` | 按文件名中的 UTC 时间倒序分页查询项目生成结果，可用日期前缀或文件名片段筛选 |
+| `media_get_asset` | `asset_id`、可选 `preview` | 读取已发布素材元数据，图片设 `preview:true` 时附 JPEG 预览 |
+| `media_validate_request` | `tool`、`arguments` | 离线检查一个生成工具的完整参数、模型、凭据、素材和单次预估费用 |
 | `media_history` | 可选 `limit`，默认 20，最多 100 | 本项目提交记录及估计费用 |
 
 生成工具通用参数有 `project_dir`、`profile`（别名 `provider`）、`model`、`params` 和 `wait`。`params` 仅接受本地配置声明的字段。时间单位为秒，尺寸使用 `宽x高`。模型和能力目录来自本地配置，不访问服务商的计费或模型列表接口。
+
+### AI 查找、检查和复用素材
+
+例如，用 `media_list_assets` 传入 `{"kind":"image","date_from":"2026-12-01","date_to":"2026-12-07","limit":10}`，列出该周发布的图片。起止日期均包含当天，可单独指定，按文件名中的 UTC 日期筛选，文件修改时间不影响结果。
+
+1. 调用 `media_list_assets`，例如 `{"kind":"image","limit":10}`。只列配置输出目录内符合本服务命名规则的普通文件。`query` 按文件名片段筛选，例如 UTC 日期 `20261229`。按 `next_offset` 翻页，值为 `null` 时结束。
+2. 用 `media_get_asset` 传 `{"asset_id":"上一步返回的 ID","preview":true}` 获取图片尺寸和 JPEG 缩略图。默认仅返回元数据。WAV、FLAC、MP4、M4A 和 MOV 在容器提供可用时长时返回 `duration_seconds`，缺失时表示未知。素材 ID 绑定当前项目、类型及相对路径，移动、删除或更改输出目录后请重新查询。相同位置替换文件后请重新确认内容。
+3. 用 `media_validate_request` 传 `{"tool":"media_generate_video","arguments":{"image":"图片的 asset_id 或相对路径","prompt":"缓慢推进镜头"}}`。多工作区时在 `arguments` 中指定 `project_dir`。本地检查凭据可读性、路由、参数、参考图和请求组装，不创建输出目录、不发送请求。`estimated_usd` 是配置的每次提交估价，`null` 表示未知。预检无法保证写入权限或远端可用性。
+4. 获得上传授权后，把同一份 `arguments` 传给目标生成工具。图片的 `image` 或 `images`、视频的 `image` 都能使用图片 ID。正式提交时会重新检查配置与文件，预检不会锁定它们。
 
 ### 调用示例
 
@@ -157,16 +195,26 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 {"profile":"elevenlabs","prompt":"原创轻音乐，木琴与柔和的弦乐","duration":20}
 ```
 
-图像默认等待任务，异步视频、音频默认先返回 `pending` 和本地 `task_id`。等候 `poll_after_seconds` 指示的时间，再用 `media_get_task` 查询同一项目的任务。`wait:false` 不会把同步接口变成异步接口。没有后台自动轮询，断开客户端后可通过任务码继续。
+图像默认等待任务，异步视频、音频默认先返回 `pending` 和本地 `task_id`。等候 `poll_after_seconds` 指示的时间，再用 `media_get_task` 查询同一项目的任务。`wait:false` 不会把同步接口变成异步接口。后台轮询默认关闭。断开客户端后，可凭任务码恢复，也可以单独启动[后台进程](#标签任务恢复和共享限额)。
 
-所有生成结果同时包含可读文本和 `structuredContent`。`files` 是本次新保存文件的绝对路径，`media` 含文件大小和媒体类型。`events` 提供阶段耗时，`submitted` 表示是否尝试提交，`warnings`、`errors` 和 `receipts` 分别表示警告、错误和可恢复记录。图片默认返回最长边不超过 896 像素的 JPEG 预览。禁用 `preview` 不影响原图。
+所有生成结果同时包含可读文本和 `structuredContent`。`files` 是本次新保存文件的绝对路径，`media` 含文件大小、媒体类型和路径。生成或恢复成功后，`media[i].path` 是绝对路径，`media[i].relative_path` 使用正斜杠。获得上传授权后，可把同一项目的图片相对路径直接传给下一次图生图或图生视频的 `image` 参数。`events` 提供阶段耗时，`submitted` 表示是否尝试提交，`warnings`、`errors` 和 `receipts` 分别表示警告、错误和可恢复记录。图片默认返回最长边不超过 896 像素的 JPEG 预览。禁用 `preview` 不影响原图。
+
+### 避免重复提交
+
+生成和编辑工具可传 `request_id`，例如 `{"prompt":"橘猫","request_id":"cat-scene-001"}`。每次有意生成新版本时用新的 ID。建议客户端使用 UUID。支持 8 到 128 位字母、数字、下划线和短横线。预检不占用 ID，也不检查其是否已使用。
+
+- 同一配置文件、同一项目的调用共享 SQLite 记录。带 ID 的请求在发出前先登记，数据库不可用时拒绝提交。独立于 `history_days`，只保存 ID 和有效输入的摘要、时间、原始提交状态，满 7 天后在下一次任务清理时移除。
+- 相同 ID 返回 `duplicate_request`，输入变化返回 `request_id_conflict`，均不重发。`original_submission_status` 仅反映首次调用结束时的状态，`unconfirmed` 表示仍在执行或结果不明。用 `media_status`、`media_history` 和项目素材核对，异步任务按回执查询。禁止自动换 ID 重试。
+- 生成失败时查看 `error_code` 和 `next_action`。`submission_uncertain` 需要核对服务商记录，`recoverable` 或 `partial_result` 先检查已保存文件和回执。未传 ID、删除数据库、不同配置或超出保留期的请求不共享此保护。原始 ID 不发给服务商，本地去重无法保证服务商账单只扣一次。
+- 服务商明确支持时，可在对应能力的“请求与结果设置”里指定“生成请求幂等头”。默认关闭。只有配置了 `idempotency_header` 且调用带 `request_id` 时，生成 POST 才发送按配置路径、项目和 ID 派生的键。详见[服务商配置](docs/providers.md)。
+- 可定位的参数错误返回 `error_field`，例如 `size` 或 `images[1]`。预检嵌套参数带 `arguments.` 前缀。未知参数名和参数值不会回显。
 
 ## 文件、隐私和恢复
 
 1. **项目范围**。用 `project_dir` 指定项目根目录，客户端声明了 MCP roots 时路径必须在其中。只有一个根时可省略，多根须指定。没有 roots 时尝试从工作目录向上寻找项目标志，找不到会拒绝提交。不能把安装目录、配置目录、主目录或磁盘根当作输出项目。
-2. **本地文件**。默认写入项目的 `art_source/images`、`art_source/videos` 和 `art_source/audio`。使用唯一文件名，先验证再发布，需本地文件系统支持硬链接。MCP 输入必须是项目内的相对路径。控制台还可通过文件选择器上传本机图片，服务不另存输入副本。上传原始字节包括潜在元数据，文件名使用匿名编号。只上传用户允许的文件。
+2. **本地文件**。默认写入项目的 `art_source/images`、`art_source/videos` 和 `art_source/audio`。使用唯一文件名，先验证再发布，需本地文件系统支持硬链接。MCP 的图片输入接受项目内相对路径或当前项目的图片素材 ID。控制台还可通过文件选择器上传本机图片，服务不另存输入副本。上传原始字节包括潜在元数据，文件名使用匿名编号。只上传用户允许的文件。
 3. **限制**。静态 PNG、JPEG、WebP，每张最多 16,777,216 像素，每次输入合计和单张输出上限为 24 MiB。视频支持 MP4、MOV、WebM，默认上限 1024 MiB。音频支持 WAV、MP3、AAC、M4A、FLAC、Ogg、WebM，默认上限 256 MiB。音视频执行容器特征检查，不做完整解码和转码。JSON 响应上限为 96 MiB，大文件优先采用 URL 或二进制流。
-4. **传输**。默认不重试生成 POST，也不自动切换服务商。第三方素材下载只接受公网 HTTPS 标准端口，最多三次重定向，不附带 API 密钥或 Cookie。连接中断时可在单次调用内通过 Range 续传并核对重叠字节。若服务商忽略 Range 则重新下载。重新连接后下载从头开始。
+4. **传输**。生成和取消请求不会自动重发，也不自动切换服务商。任务查询、结果读取和下载遇到临时 HTTP 错误时最多连续重试两次。服务商要求等待超过 5 秒时，本次自动重试停止。第三方素材下载只接受公网 HTTPS 标准端口，最多三次重定向，不附带 API 密钥或 Cookie。连接中断时可在单次调用内通过 Range 续传并核对重叠字节。若服务商忽略 Range 则重新下载。重新连接后下载从头开始。
 5. **恢复**。轮询 ID 和下载地址取得后会尝试保存受保护的恢复记录。默认有效期图片 1 小时，音视频 24 小时，链接可能提前失效。Windows 使用 DPAPI，其他平台使用系统凭据库。无凭据库的主机可以由秘密管理器提供固定的 `MEDIA_API_TASK_KEY`，格式为 32 个随机字节的标准 Base64。服务进程重启后仍需同一密钥。若记录无法保存，工具会发出警告，异步请求将尽量在调用内等待。
 6. **批量任务**。同批最多并行下载两个文件，先处理内联结果，按服务商原顺序返回。内联无效时可用对应 URL。返回数量过多会拒绝整批，部分成功时 `isError` 仍为真。请先看 `files` 和 `receipts`，用每个恢复码分别调用 `media_recover`。同一个码不能并发使用。恢复依赖稳定的数组位置，已完成位置会被跳过。不要为补齐缺失结果自动重发生成。
 7. **记录与计费**。SQLite 存放在配置文件旁，按配置路径和项目隔离。用量历史默认保留 30 天，不保存提示词和密钥。`cost_usd` 是每次提交尝试的固定估计值，未配置时未知。失败或取消也可能计费，以服务商账单为准。未收到任务号、URL 或完整 Base64 时可能无法恢复，先检查服务商记录。
@@ -201,3 +249,42 @@ npm pack
 ```
 
 `check` 包含前后端类型检查、Biome、构建、覆盖率测试及真实 stdio 离线自检。`test:ui` 使用本机 Chromium、Edge 或 Chrome，可通过 `MEDIA_TEST_BROWSER` 指定路径。`test:package` 在临时目录安装本地包并检查 CLI、示例、静态资源和 MCP。`npm pack` 生成本地安装包。更新时重新执行 `npm ci` 和 `npm run build`，然后重连。卸载时移除客户端注册和安装目录，再按需处理用户配置、凭据和任务记录。项目中的媒体文件独立保留。
+
+## 标签、任务恢复和共享限额
+
+- 给 `media_set_asset_tags` 传 `{"asset_id":"上次生成的 ID","tags":["封面","定稿"]}`，再用 `media_list_assets` 查询 `{"tag":"定稿","kind":"image"}`。最多 16 个标签，每个最多 48 个字符，去重后整组替换。标签区分大小写，随项目和素材路径保存在配置旁的 SQLite，独立于历史保留期。请勿写入敏感信息。同路径替换文件会继承标签。
+- `media_list_tasks` 支持 `pending`、`in_use`、`download`，只返回未过期回执。`created`、`expires`、`next_poll_at` 为 Unix 毫秒，`progress` 为百分比。旧回执或服务商未提供的信息可能为空。已结束的提交可查 `media_history`。
+- 服务商在查询或下载时返回有效的 `Retry-After`，服务会在等待前将截止时间写入对应回执。重启后仍有效，其他任务可以继续。出错时请查看 `retry_after_seconds`。提前恢复会返回 `pending` 和 `poll_after_seconds`。若 `next_poll_at` 已达到或超过 `expires`，请核对服务商记录，避免重复提交。
+- 控制台的“任务与用量”按状态或“仅工作流”筛选，每页显示 10 条回执。按每条回执标注的工具恢复，注意到期时间。
+- 可独立运行 `node dist/cli.js worker --root "绝对项目路径"`，按 Ctrl+C 停止。加 `--once` 仅处理本轮已到查询时间的任务，等待本轮处理结束后退出。进程只查询和下载已有任务，不提交生成、不取消。关闭 MCP 客户端后需保持该进程运行。重启时使用相同配置、项目和回执凭据。
+- 后台进程启动时读取根级 `max_concurrency`（默认 4）。同一轮中优先处理即将过期的回执，慢请求仍在执行时，空闲位置可处理其他任务。需要串行处理时设为 1，修改后重启后台进程。
+- 可在高级 JSON 根级加入 `"budget":{"per_request_usd":0.1,"daily_usd":2,"monthly_usd":20,"max_count":2,"max_duration_seconds":10}`，各项可单独省略。时长限制适用于视频、音效和音乐，模板无法传递时长时拒绝。语音合成不预测朗读时长。接口内 `"max_concurrency":2` 限制同时进行的生成 POST，超出返回 `profile_busy`，已提交的远端排队任务单独管理。
+- 金额上限按配置文件跨项目共享，按 UTC 自然日和月累计。价格按每次提交的 `cost_usd` 估算，向上取整到百万分之一美元。启用金额限制后，未知价格返回 `price_unknown`，超额返回 `budget_exceeded`。预检只读，实际提交原子预留。尝试发送后即计入估算，超时、失败或取消不会自动退款。仅记录启用金额限额期间的请求，独立于 `history_days`，超过 32 天在后续清理时移除。`media_status` 可查看用量，实际费用以服务商账单为准。
+- 控制台“复制接口”从已保存配置创建新草稿。`node dist/cli.js export-profile --profile mengma --write ./copy.json` 仅导出单个接口，排除环境变量绑定和系统凭据。自定义模板中的固定内容、地址和非认证头仍需自行核对。可用 `init --from ./copy.json` 初始化新配置，不会覆盖已有文件。
+
+## 让 AI 连续生成和复用图片
+
+例如，让 AI 先生成产品图，再用它生成视频。先将以下参数传给 `media_plan_workflow`。多项目时在顶层补充 `project_dir`。需要先配置文生图和图生视频模型。
+
+```text
+{"workflow_id":"product-demo-001","steps":[
+  {"tool":"media_generate_image","arguments":{"prompt":"窗边的白色茶杯"}},
+  {"tool":"media_generate_video","image_from":1,"arguments":{"prompt":"镜头缓慢靠近茶杯"}}
+]}
+```
+
+1. 每个工作流使用唯一 ID（8–128 位字母、数字、下划线或短横线）。可安排 1–10 个生成步骤，每步一个结果。`image_from` 从 1 开始，只能引用前面的图片。独立批量生成时省略它。步骤内不传 `project_dir`、`image`、`images`、`wait`、`preview` 或 `request_id`。
+2. 核对模型、`estimated_usd`、`unpriced_steps` 和 `cross_profile_steps`。估价为空表示有未知价格。计划不会预留额度，执行时每步重新核算。获准后给原参数补上返回的 `plan_id` 调用 `media_run_workflow`。跨接口传图还需明确授权并设置 `allow_cross_profile: true`。
+3. 遇到 `pending` 按 `poll_after_seconds` 等待。`media_list_tasks` 的 `resume_with` 标明恢复工具。后台进程和普通恢复工具会跳过工作流回执。**普通恢复可能继续提交后续收费步骤**。只想取回已有结果时，请按下表操作。
+4. `uncertain` 或 `check_provider_history` 表示应核对已保存文件和服务商记录，禁止换 ID 自动重发。失败、取消或过期的远端任务不会重新提交。配置或步骤内容变动会阻止沿用原计划，上传前也会检查前序图片内容。
+5. 请保留原始参数。配置旁的 SQLite 长期保存工作流检查点，包括摘要、回执 ID、素材 ID 和相对路径，不保存步骤提示词或密钥。它独立于历史记录清理，删除数据库会丢失恢复和防重信息。
+
+| 目的 | 调用方式 | 如何判断结果 |
+| --- | --- | --- |
+| 检查进度和剩余费用 | 用原始参数再次调用 `media_plan_workflow` | `completed_steps` 是已完成步数。`remaining_steps` 和 `remaining_estimated_usd` 只统计尚未提交的步骤，价格未知时为 `null`。查看 `blocked_step` 定位受阻步骤。 |
+| 只取回当前结果 | 用原始参数和 `plan_id` 调用 `media_run_workflow`，另加 `"recover_only":true` | 只查询和下载，不上传、不提交。仍在排队返回 `pending`，取回后还有步骤返回 `paused` 和 `next_step`，全部完成返回 `completed`。重复调用不会执行下一步。 |
+| 继续执行 | 复核剩余步骤和费用，获准后移除 `recover_only` 再执行原计划 | 从未完成步骤继续。涉及跨接口传图仍需明确授权。 |
+
+例如，第一步图片已提交，第二步视频尚未生成。即使其他任务用完当日额度，仍可只取回图片。恢复执行前会检查剩余步骤，每次提交时也会核对剩余总估价能否满足日、月限额。每次只预留当前步骤的估价。其他任务仍可使用余额，因此工作流可能中途暂停。
+
+控制台的“预览预设更新”仅为同名、同地址的接口补充缺失配置。请检查高级 JSON，确认并保存后生效。自定义模板中已有的字段保持原样。

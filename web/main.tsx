@@ -33,6 +33,10 @@ export type Model = {
   model: string;
   capability: string;
   configured: boolean;
+  enabled?: boolean;
+  tags?: string[];
+  voices?: string[];
+  response_format?: string;
   async: boolean;
   cancellable: boolean;
   estimated_usd?: number;
@@ -75,9 +79,18 @@ export type State = {
   version: string;
   models: Model[];
   receipts: string[];
+  tasks: {
+    resume_with: string;
+    task_id: string;
+    status: 'pending' | 'in_use' | 'download';
+    expires: number;
+    progress: number | null;
+    next_poll_at: number | null;
+  }[];
+  usage?: { daily_used_usd: number; monthly_used_usd: number };
   history: { items: HistoryRow[]; total: number; priced: number; estimated_usd: number };
 };
-type Item = { kind: Kind; name: string; path: string; bytes: number; modified: number };
+type Item = { tags?: string[]; kind: Kind; name: string; path: string; bytes: number; modified: number };
 type Page = 'overview' | 'config' | 'studio' | 'activity' | 'library';
 const labels: Record<string, string> = capabilityLabels;
 const statuses: Record<string, string> = {
@@ -101,7 +114,7 @@ const bands = [
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
-  maximumFractionDigits: 4,
+  maximumFractionDigits: 6,
 });
 const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 const editorDefault = JSON.stringify(example, null, 2);
@@ -164,7 +177,7 @@ function Overview({ data, onConfig }: { data: State; onConfig: () => void }) {
           </button>
         }
       >
-        查看当前项目可用的媒体模型和接口状态。Agent 通过同一个 MCP 服务发现并调用这些能力。
+        模型和凭据状态来自本地配置。实际调用权限请在“测试接口”中验证。
       </Heading>
       <section className="patchbay" aria-labelledby="route-heading">
         <div className="patch-heading">
@@ -184,7 +197,7 @@ function Overview({ data, onConfig }: { data: State; onConfig: () => void }) {
         <fieldset className="matrix" aria-label="按媒体能力筛选">
           {bands.map(({ key, label, icon: Icon, ops }) => {
             const entries = data.models.filter((m) => ops.some((op) => op === m.capability));
-            const ready = entries.filter((m) => m.configured).length;
+            const ready = entries.filter((m) => m.configured && m.enabled !== false).length;
             return (
               <button
                 type="button"
@@ -224,7 +237,7 @@ function Overview({ data, onConfig }: { data: State; onConfig: () => void }) {
                 <tr>
                   <th>接口 / 模型</th>
                   <th>能力</th>
-                  <th>凭据</th>
+                  <th>本地状态</th>
                   <th>执行方式</th>
                 </tr>
               </thead>
@@ -241,7 +254,14 @@ function Overview({ data, onConfig }: { data: State; onConfig: () => void }) {
                         <small className="input-limit">最多 {m.max_input_images} 张参考图</small>
                       )}
                     </td>
-                    <td>{badge(m.configured)}</td>
+                    <td>
+                      {m.enabled === false ? (
+                        <span className="badge muted">已停用</span>
+                      ) : (
+                        badge(m.configured)
+                      )}
+                      {m.tags?.length ? <small className="model-tags">{m.tags.join(' · ')}</small> : null}
+                    </td>
                     <td className="quiet">{m.async ? '异步任务' : '同步返回'}</td>
                   </tr>
                 ))}
@@ -299,6 +319,48 @@ function Configure({
       });
     return () => abort.abort();
   }, []);
+  function previewPreset() {
+    setError('');
+    setMessage('');
+    try {
+      const base: Document = JSON.parse(text);
+      const existing = base.profiles[preset];
+      const update = templates[preset];
+      if (!existing || !update || existing.base_url !== update.base_url) {
+        setError('更新需要同名、同地址的已接入预设。其他接口请使用添加到草稿。');
+        return;
+      }
+      const next = structuredClone(existing);
+      const changes: string[] = [];
+      // Only fill absent keys. Existing values, arrays, auth and custom request bodies stay intact.
+      for (const group of ['images', 'audio', 'videos'] as const) {
+        const defaults = update[group];
+        if (!defaults) continue;
+        const fields: Record<string, unknown> = { ...next[group] };
+        for (const [key, value] of Object.entries(defaults)) {
+          if (Object.hasOwn(fields, key)) continue;
+          changes.push(`${group}.${key}`);
+          fields[key] = value;
+        }
+        Object.assign(next, { [group]: fields });
+      }
+      if (!changes.length) {
+        setMessage('没有可补充的预设字段。已有字段和模板保持原样。');
+        return;
+      }
+      if (
+        !window.confirm(
+          `将为 ${preset} 补充 ${changes.join('、')}。可能启用新的能力。已有字段、地址和认证保持原样。填入草稿？`,
+        )
+      )
+        return;
+      base.profiles[preset] = next;
+      setText(JSON.stringify(base, null, 2));
+      setMessage('已补充预设字段。请核对草稿后保存。');
+    } catch {
+      setError('请先检查草稿中的 JSON 和接口名称。');
+    }
+  }
   function addPreset() {
     setError('');
     setMessage('');
@@ -527,6 +589,7 @@ function Configure({
                     <option key={key} value={key}>
                       {{
                         openai: 'OpenAI · 图片',
+                        mengma: '梦马 · 图片',
                         gemini: 'Gemini · 图片',
                         flux: 'FLUX · 图片',
                         runway: 'Runway · 视频',
@@ -543,9 +606,18 @@ function Configure({
                 >
                   添加到草稿
                 </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={saving || !preset || !text.trim()}
+                  onClick={previewPreset}
+                >
+                  预览预设更新
+                </button>
               </div>
               <p>
-                预设会保留已有接口。多个模型支持同一能力时，可在 <code>defaults</code> 中指定首选接口。
+                预设仅通过本地模拟测试。更新仅补充缺失的能力和组级字段，已有操作模板需要手动比较。预设会保留已有接口。多个模型支持同一能力时，可在{' '}
+                <code>defaults</code> 中指定首选接口。
               </p>
               <h2>自定义接口</h2>
               <ol>
@@ -569,7 +641,114 @@ function Configure({
     </>
   );
 }
+const taskLabels = { pending: '待查询', in_use: '处理中', download: '待下载' };
+const pageSize = 10;
+function Receipts({ tasks }: { tasks: State['tasks'] }) {
+  const [filter, setFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const filtered = tasks.filter((task) =>
+    filter === 'workflow'
+      ? task.resume_with === 'media_run_workflow'
+      : filter === 'all' || task.status === filter,
+  );
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pages);
+  const items = filtered.slice((current - 1) * pageSize, current * pageSize);
+  return (
+    <section className="section">
+      <div className="section-head receipt-head">
+        <h2>
+          恢复码{' '}
+          <span className="count" aria-live="polite">
+            {filtered.length} 项
+          </span>
+        </h2>
+        {!!tasks.length && (
+          <select
+            aria-label="筛选任务"
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="all">全部任务</option>
+            {Object.entries(taskLabels).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+            <option value="workflow">仅工作流</option>
+          </select>
+        )}
+      </div>
+      {items.length ? (
+        <ul aria-label="待恢复任务" className="receipts">
+          {items.map((task) => (
+            <li key={task.task_id}>
+              <div className="receipt-state">
+                <strong>
+                  {taskLabels[task.status]}
+                  {task.progress != null && ` · ${task.progress}%`}
+                </strong>
+                {task.progress != null && (
+                  <progress value={task.progress} max="100" aria-label="任务进度" />
+                )}
+              </div>
+              <div className="receipt-detail">
+                <code>{task.task_id}</code>
+                <span>
+                  恢复工具 <code>{task.resume_with}</code>
+                </span>
+                {task.resume_with === 'media_run_workflow' && (
+                  <span>
+                    使用原计划，仅取回结果时传 <code>recover_only: true</code>
+                  </span>
+                )}
+              </div>
+              <div className="receipt-times">
+                {task.next_poll_at != null &&
+                  (task.next_poll_at >= task.expires ? (
+                    <strong>到期前无法再次查询，请核对服务商记录</strong>
+                  ) : (
+                    <span>建议查询 {time.format(task.next_poll_at)}</span>
+                  ))}
+                <span>到期 {time.format(task.expires)}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>{tasks.length ? '没有符合筛选条件的任务。' : '暂无待恢复任务。'}</Empty>
+      )}
+      {pages > 1 && (
+        <div className="receipt-pages">
+          <button
+            type="button"
+            className="secondary"
+            disabled={current === 1}
+            onClick={() => setPage(current - 1)}
+          >
+            上一页
+          </button>
+          <span className="count" aria-live="polite">
+            {current} / {pages}
+          </span>
+          <button
+            type="button"
+            className="secondary"
+            disabled={current === pages}
+            onClick={() => setPage(current + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
 function Activity({ data }: { data: State }) {
+  const budget = data.config?.budget;
   return (
     <>
       <Heading overline="WORKSPACE / ACTIVITY" title="任务与用量">
@@ -589,23 +768,37 @@ function Activity({ data }: { data: State }) {
           <strong>{data.history.priced ? usd.format(data.history.estimated_usd) : '—'}</strong>
         </div>
       </div>
-      <section className="section">
-        <div className="section-head">
-          <h2>恢复码</h2>
-        </div>
-        {data.receipts.length ? (
-          <ul className="receipts">
-            {data.receipts.map((code) => (
-              <li key={code}>
-                <code>{code}</code>
-                <span>交给 Agent 调用 media_get_task</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty>暂无待恢复任务。</Empty>
-        )}
-      </section>
+      {budget && data.usage && (
+        <section className="section">
+          <div className="section-head">
+            <h2>共享预算</h2>
+            <small>按 UTC 结算 · 同一配置的所有项目</small>
+          </div>
+          <div className="summary-strip">
+            <div>
+              <span>单次上限</span>
+              <strong>
+                {budget.per_request_usd == null ? '未设置' : usd.format(budget.per_request_usd)}
+              </strong>
+            </div>
+            <div>
+              <span>今日预估 / 上限</span>
+              <strong>
+                {usd.format(data.usage.daily_used_usd)} /{' '}
+                {budget.daily_usd == null ? '—' : usd.format(budget.daily_usd)}
+              </strong>
+            </div>
+            <div>
+              <span>本月预估 / 上限</span>
+              <strong>
+                {usd.format(data.usage.monthly_used_usd)} /{' '}
+                {budget.monthly_usd == null ? '—' : usd.format(budget.monthly_usd)}
+              </strong>
+            </div>
+          </div>
+        </section>
+      )}
+      <Receipts tasks={data.tasks} />
       <section className="section">
         <div className="section-head">
           <h2>最近的提交</h2>
@@ -651,6 +844,8 @@ function Activity({ data }: { data: State }) {
 }
 function Library({ onUse }: { onUse: (item: Item, revision: string) => void }) {
   const [items, setItems] = useState<Item[]>([]);
+  const [tag, setTag] = useState('');
+  const tags = Array.from(new Set(items.flatMap((item) => item.tags ?? []))).sort();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
   const [selected, setSelected] = useState<Item>();
@@ -700,7 +895,7 @@ function Library({ onUse }: { onUse: (item: Item, revision: string) => void }) {
   return (
     <>
       <Heading overline="WORKSPACE / LIBRARY" title="项目素材">
-        查看本服务保存到该工作区的文件。预览从本机读取，不会重新访问供应商。
+        查看当前工作区最近的 120 项素材。预览从本机读取，不会重新访问供应商。
       </Heading>
       {busy ? (
         <Empty>正在读取素材…</Empty>
@@ -710,33 +905,49 @@ function Library({ onUse }: { onUse: (item: Item, revision: string) => void }) {
         </p>
       ) : items.length ? (
         <div className="library-list">
-          {items.map((item) => {
-            const band = bands.find((b) => b.key === item.kind);
-            const Icon = band?.icon ?? Image;
-            return (
-              <button
-                type="button"
-                className="asset-row"
-                key={`${item.kind}|${item.name}`}
-                onClick={() => {
-                  setPreview('');
-                  setPreviewError('');
-                  setSelected(item);
-                }}
-              >
-                <span className={`kind-icon ${item.kind}`}>
-                  <Icon size={19} />
-                </span>
-                <span>
-                  <strong>{item.name}</strong>
-                  <small>
-                    {time.format(item.modified)} · {(item.bytes / 1024).toFixed(1)} KB
-                  </small>
-                </span>
-                <span className="quiet">预览</span>
-              </button>
-            );
-          })}
+          {tags.length > 0 && (
+            <label className="field">
+              <span>素材标签</span>
+              <select value={tag} aria-label="素材标签" onChange={(e) => setTag(e.target.value)}>
+                <option value="">全部标签</option>
+                {tags.map((label) => (
+                  <option key={label}>{label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {items
+            .filter((item) => !tag || item.tags?.includes(tag))
+            .map((item) => {
+              const band = bands.find((b) => b.key === item.kind);
+              const Icon = band?.icon ?? Image;
+              return (
+                <button
+                  type="button"
+                  className="asset-row"
+                  key={`${item.kind}|${item.name}`}
+                  onClick={() => {
+                    setPreview('');
+                    setPreviewError('');
+                    setSelected(item);
+                  }}
+                >
+                  <span className={`kind-icon ${item.kind}`}>
+                    <Icon size={19} />
+                  </span>
+                  <span>
+                    <strong>{item.name}</strong>
+                    {item.tags?.length ? (
+                      <small className="model-tags">{item.tags.join(' · ')}</small>
+                    ) : null}
+                    <small>
+                      {time.format(item.modified)} · {(item.bytes / 1024).toFixed(1)} KB
+                    </small>
+                  </span>
+                  <span className="quiet">预览</span>
+                </button>
+              );
+            })}
         </div>
       ) : (
         <Empty>暂无素材。生成文件会按媒体类型保存在配置的输出目录。</Empty>

@@ -5,7 +5,10 @@ import { fail, IMAGE_LIMIT, Problem, requireThat } from '../core/errors.js';
 import { inputPath } from '../core/workspace.js';
 import type { FileInput } from '../providers/adapter.js';
 
+import { flacDuration, movieDuration, wavDuration } from './duration.js';
+
 export interface FileInfo {
+  duration_seconds?: number;
   mime: string;
   extension: string;
   preview?: string;
@@ -105,10 +108,19 @@ export async function inspectFile(path: string, kind: Medium, preview: boolean):
   const file = await open(path, 'r');
   const buf = Buffer.alloc(Math.min(size, 65536));
   try {
-    await file.read(buf, 0, buf.length, 0);
+    const { bytesRead } = await file.read(buf, 0, buf.length, 0);
+    requireThat(bytesRead === buf.length, 'Incomplete media stream.');
+    return await inspectContainer(buf, file, size, kind);
   } finally {
     await file.close();
   }
+}
+async function inspectContainer(
+  buf: Buffer,
+  file: import('node:fs/promises').FileHandle,
+  size: number,
+  kind: Medium,
+): Promise<FileInfo> {
   const at = (offset: number, value: string) =>
     buf.toString('latin1', offset, offset + value.length) === value;
   requireThat(size >= 12, 'Incomplete media stream.');
@@ -121,8 +133,8 @@ export async function inspectFile(path: string, kind: Medium, preview: boolean):
       buf.includes('fmt ') &&
       buf.includes('data')
     )
-      return { mime: 'audio/wav', extension: 'wav' };
-    if (at(0, 'fLaC') && size > 42) return { mime: 'audio/flac', extension: 'flac' };
+      return { mime: 'audio/wav', extension: 'wav', ...wavDuration(buf) };
+    if (at(0, 'fLaC') && size > 42) return { mime: 'audio/flac', extension: 'flac', ...flacDuration(buf) };
     if (at(0, 'OggS') && size > 27) return { mime: 'audio/ogg', extension: 'ogg' };
     const offset = at(0, 'ID3')
       ? 10 + Array.from(buf.subarray(6, 10)).reduce((s, x) => s * 128 + (x & 127), 0)
@@ -130,12 +142,7 @@ export async function inspectFile(path: string, kind: Medium, preview: boolean):
     if (offset + 4 < size) {
       const frame = Buffer.alloc(4);
       if (offset + 4 > buf.length) {
-        const fd = await open(path, 'r');
-        try {
-          await fd.read(frame, 0, 4, offset);
-        } finally {
-          await fd.close();
-        }
+        await file.read(frame, 0, 4, offset);
       } else buf.copy(frame, 0, offset, offset + 4);
       const bits = frame.readUInt16BE(0);
       if ((bits & 0xfff6) === 0xfff0) return { mime: 'audio/aac', extension: 'aac' };
@@ -145,12 +152,13 @@ export async function inspectFile(path: string, kind: Medium, preview: boolean):
   if (buf.readUInt32BE(0) === 0x1a45dfa3 && buf.includes('webm'))
     return { mime: `${kind}/webm`, extension: kind === 'audio' ? 'weba' : 'webm' };
   if (at(4, 'ftyp') && buf.readUInt32BE(0) >= 12 && buf.readUInt32BE(0) < size && size > 24) {
+    const duration = await movieDuration(file, buf, size);
     const audioOnly = at(8, 'M4A ') || at(8, 'M4B ');
     if (kind === 'video' && !audioOnly)
       return at(8, 'qt  ')
-        ? { mime: 'video/quicktime', extension: 'mov' }
-        : { mime: 'video/mp4', extension: 'mp4' };
-    if (kind === 'audio') return { mime: 'audio/mp4', extension: 'm4a' };
+        ? { mime: 'video/quicktime', extension: 'mov', ...duration }
+        : { mime: 'video/mp4', extension: 'mp4', ...duration };
+    if (kind === 'audio') return { mime: 'audio/mp4', extension: 'm4a', ...duration };
   }
   fail(`Invalid or unsupported ${kind} container. Check the API response format.`);
 }

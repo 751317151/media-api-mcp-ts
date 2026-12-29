@@ -43,7 +43,7 @@ const relative = z
   .regex(/^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64})*$/)
   .refine((s) => !s.split('/').some((part) => /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(part)));
 export function sizeOf(value: string): [number, number] {
-  requireThat(validSize(value), 'Use WIDTHxHEIGHT, 64 to 4096 pixels per side.');
+  requireThat(validSize(value), 'Use WIDTHxHEIGHT, 64 to 4096 pixels per side.', 'size');
   const [w = 0, h = 0] = value.split('x').map(Number);
   return [w, h];
 }
@@ -94,7 +94,33 @@ const parameter = z.discriminatedUnion('type', [
     default: nonempty.optional(),
   }),
 ]);
+const responseFormat = z.enum(['url', 'b64_json', 'omit']);
+const modelSettings = z.strictObject({
+  model: modelId.min(1),
+  enabled: z.boolean().optional(),
+  tags: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(48)
+        .regex(/^[^\p{Cc}]+$/u),
+    )
+    .max(16)
+    .optional(),
+  size: size.optional(),
+  sizes: z.array(size).min(1).max(64).optional(),
+  max_count: z.int().min(1).max(4).optional(),
+  max_input_images: z.int().min(1).max(4).optional(),
+  voice: nonempty.optional(),
+  voices: z.array(nonempty).min(1).max(128).optional(),
+  response_format: responseFormat.optional(),
+  cost_usd: z.number().nonnegative().max(100000).nullable().optional(),
+  prompt_max: z.int().min(1).max(12000).optional(),
+});
 const opSchema = z.strictObject({
+  model_settings: z.array(modelSettings).max(129).optional(),
   path: nonempty.refine((v) => route(v)),
   transport: z.enum(['json', 'multipart']).default('json'),
   model: modelId.optional(),
@@ -106,6 +132,7 @@ const opSchema = z.strictObject({
   result: resultMap.prefault({}),
   poll: pollSchema.nullish(),
   params: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,47}$/), parameter).default({}),
+  idempotency_header: z.enum(['Idempotency-Key', 'X-Idempotency-Key']).optional(),
   cost_usd: z.number().nonnegative().max(100000).optional(),
   prompt_max: z.int().min(1).max(12000).optional(),
   duration_range: z.tuple([z.number().positive(), z.number().positive().max(3600)]).optional(),
@@ -116,7 +143,7 @@ const imageSchema = z
     generate: opSchema.nullish(),
     from_image: opSchema.nullish(),
     edit: opSchema.nullish(),
-    response_format: z.enum(['url', 'b64_json', 'omit']).default('url'),
+    response_format: responseFormat.default('url'),
     size: size.default('1024x1024'),
     max_count: z.int().min(1).max(4).default(1),
   })
@@ -169,11 +196,26 @@ const profileSchema = z
     videos: videoSchema.optional(),
     audio: audioSchema.optional(),
     timeout: z.int().min(10).max(3600).default(660),
+    max_concurrency: z.int().min(1).max(32).optional(),
     task_ttl: z.int().min(60).max(604800).optional(),
   })
   .refine((p) => Boolean(p.images || p.videos || p.audio));
 export type Profile = z.infer<typeof profileSchema>;
+const money = z
+  .number()
+  .nonnegative()
+  .max(100000000)
+  .refine((v) => Number(v.toFixed(6)) === v);
 const structure = z.strictObject({
+  budget: z
+    .strictObject({
+      per_request_usd: money.optional(),
+      daily_usd: money.optional(),
+      monthly_usd: money.optional(),
+      max_count: z.int().min(1).max(4).optional(),
+      max_duration_seconds: z.number().positive().max(3600).optional(),
+    })
+    .optional(),
   version: z.union([z.literal(1), z.literal(2)]).default(1),
   default: name,
   defaults: z.partialRecord(z.enum(actions), name).default({}),
@@ -273,7 +315,8 @@ function validate(p: Profile, a: Action, op: Operation) {
   }
   if (p.auth.type === 'header')
     requireThat(
-      !Object.keys(p.headers).some((k) => k.toLowerCase() === p.auth.header.toLowerCase()),
+      !Object.keys(p.headers).some((k) => k.toLowerCase() === p.auth.header.toLowerCase()) &&
+        op.idempotency_header?.toLowerCase() !== p.auth.header.toLowerCase(),
       'Invalid conflicting authentication header.',
     );
   if (op.poll) {
@@ -356,7 +399,7 @@ export function parseConfig(input: unknown): Config {
   const result = structure.safeParse(input);
   if (!result.success) {
     const safe = new Set(
-      'default version profiles auth base_url header key_env type path body timeout task_ttl model output outputs images videos audio size poll result ready failed state generate from_image image_encoding image_field edit speech music params'.split(
+      'budget per_request_usd daily_usd monthly_usd max_count max_duration_seconds max_concurrency default version profiles auth base_url header key_env type path body timeout task_ttl model output outputs images videos audio size idempotency_header model_settings sizes voices tags enabled poll result ready failed state generate from_image image_encoding image_field edit speech music params'.split(
         ' ',
       ),
     );
@@ -368,7 +411,9 @@ export function parseConfig(input: unknown): Config {
   for (const profile of Object.values(cfg.profiles))
     for (const action of actions) {
       const op = operation(profile, action);
-      if (op) validate(profile, action, op);
+      if (!op) continue;
+      validate(profile, action, op);
+      if (op.model_settings?.length) validateModelSettings(profile, action, op);
     }
   for (const a of actions) {
     const key = cfg.defaults[a];
@@ -414,7 +459,16 @@ export interface Selection {
   provider?: string;
   model?: string;
 }
+export type SelectionReason =
+  | 'explicit_profile_model'
+  | 'explicit_profile'
+  | 'explicit_model'
+  | 'capability_default'
+  | 'global_default'
+  | 'only_match';
 export interface Target {
+  settings?: z.infer<typeof modelSettings>;
+  selection_reason?: SelectionReason;
   name: string;
   profile: Profile;
   action: Action;
@@ -426,10 +480,116 @@ export function modelsFor(p: Profile, op: Operation) {
     (s, _i, all) => s || all.length === 1,
   );
 }
-export function resolveModel(cfg: Config, action: Action, selection: Selection): Target {
+// Resolve a fresh view for one operation only. Never mutate shared profiles or extend the allowlist.
+export function modelTarget(
+  name: string,
+  profile: Profile,
+  action: Action,
+  op: Operation,
+  model: string,
+): Target {
+  const settings = op.model_settings?.find((s) => s.model === model);
+  if (!settings) return { name, profile, action, op, model };
+  const p = { ...profile };
+  const kind = medium(action);
+  if (kind === 'image' && p.images)
+    p.images = {
+      ...p.images,
+      size: settings.size ?? p.images.size,
+      max_count: settings.max_count ?? p.images.max_count,
+      response_format: settings.response_format ?? p.images.response_format,
+    };
+  if (kind === 'video' && p.videos)
+    p.videos = {
+      ...p.videos,
+      size: settings.size ?? p.videos.size,
+      sizes: settings.sizes ?? p.videos.sizes,
+    };
+  if (action === 'speech' && p.audio) p.audio = { ...p.audio, voice: settings.voice ?? p.audio.voice };
+  return {
+    name,
+    profile: p,
+    action,
+    model,
+    settings,
+    op: {
+      ...op,
+      cost_usd: settings.cost_usd === null ? undefined : (settings.cost_usd ?? op.cost_usd),
+      prompt_max: settings.prompt_max ?? op.prompt_max,
+      max_input_images: settings.max_input_images ?? op.max_input_images,
+    },
+  };
+}
+function validateModelSettings(p: Profile, action: Action, op: Operation) {
+  const allowed = new Set(modelsFor(p, op));
+  const kind = medium(action);
+  const vars = namesIn(op.body);
+  for (const s of op.model_settings ?? []) {
+    requireThat(
+      allowed.delete(s.model),
+      'Unknown or duplicate model in model_settings. Check the operation model and models.',
+    );
+    const effective = modelTarget('', p, action, op, s.model);
+    const problem =
+      'Invalid model_settings. Check capability, template fields, allowed values and defaults.';
+    if (s.max_count !== undefined) requireThat(kind === 'image' && (!op.body || vars.has('n')), problem);
+    if (s.response_format !== undefined)
+      requireThat(
+        kind === 'image' && (!op.body || (vars.has('response_format') && s.response_format !== 'omit')),
+        problem,
+      );
+    if (s.size || s.sizes) {
+      const size = kind === 'image' ? effective.profile.images?.size : effective.profile.videos?.size;
+      const sizes = s.sizes ?? (kind === 'video' ? p.videos?.sizes : undefined);
+      requireThat(
+        kind !== 'audio' &&
+          size &&
+          (!sizes || sizes.includes(size)) &&
+          (!op.body || ['size', 'width', 'height'].some((k) => vars.has(k))),
+        problem,
+      );
+    }
+    if (s.voice || s.voices) {
+      const voice = effective.profile.audio?.voice;
+      requireThat(
+        action === 'speech' &&
+          voice &&
+          (!s.voices || s.voices.includes(voice)) &&
+          (!op.body || vars.has('voice') || op.path.includes('{voice}')),
+        problem,
+      );
+      if (op.path.includes('{voice}'))
+        requireThat(
+          [voice, ...(s.voices ?? [])].every((v) => /^[A-Za-z0-9_-]{1,128}$/.test(v)),
+          problem,
+        );
+    }
+    if (s.max_input_images !== undefined)
+      requireThat(s.max_input_images <= inputCapacity(op, action), problem);
+  }
+}
+export function resolveModel(
+  cfg: Config,
+  action: Action,
+  selection: Selection,
+): Target & { selection_reason: SelectionReason } {
   const { profile, provider, model } = selection;
-  requireThat(!profile || !provider || profile === provider, 'Conflicting profile and provider.');
+  requireThat(
+    !profile || !provider || profile === provider,
+    'Conflicting profile and provider.',
+    'provider',
+  );
   const key = profile || provider;
+  const selectionField =
+    key && !Object.hasOwn(cfg.profiles, key)
+      ? profile
+        ? 'profile'
+        : 'provider'
+      : model
+        ? 'model'
+        : provider && !profile
+          ? 'provider'
+          : 'profile';
   const preferred = cfg.defaults[action] ?? cfg.default;
   const matches: Target[] = [];
   for (const [name, p] of Object.entries(cfg.profiles)) {
@@ -438,16 +598,34 @@ export function resolveModel(cfg: Config, action: Action, selection: Selection):
     if (!op) continue;
     const models = modelsFor(p, op);
     if (model && !models.includes(model)) continue;
-    matches.push({ name, profile: p, op, action, model: model || models[0] || '' });
+    matches.push(modelTarget(name, p, action, op, model || models[0] || ''));
   }
   const pick = matches.find((t) => t.name === preferred) ?? (matches.length === 1 ? matches[0] : undefined);
   if (action === 'image_to_image' && matches.length === 0)
     fail(
       'No matching image-to-image model. Enable images.from_image and check media_list_models with capability image_to_image.',
+      selectionField,
     );
   requireThat(
     pick,
     'Unknown, unsupported or ambiguous profile/model. Use media_list_models and specify a profile.',
+    selectionField,
   );
-  return pick;
+  requireThat(
+    pick.settings?.enabled !== false,
+    'The selected model is disabled. Choose an enabled model explicitly.',
+    'model',
+  );
+  const selection_reason: SelectionReason = key
+    ? model
+      ? 'explicit_profile_model'
+      : 'explicit_profile'
+    : model
+      ? 'explicit_model'
+      : pick.name !== preferred
+        ? 'only_match'
+        : cfg.defaults[action]
+          ? 'capability_default'
+          : 'global_default';
+  return { ...pick, selection_reason };
 }

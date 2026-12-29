@@ -17,7 +17,7 @@ export function createMcp(gateway = new Gateway(), fixedRoots?: string[]) {
     {
       capabilities: { tools: {} },
       instructions:
-        'Use media_status and media_list_models first. Use the current project_dir. Submit only explicitly authorized prompts and local files. Generation may incur charges. Never automatically repeat submissions or switch providers. Use media_get_task or media_recover for existing work. Never pass keys as tool arguments.',
+        'Use media_status and media_list_models first. Use the current project_dir. Discover generated media with media_list_assets and check calls offline with media_validate_request. Submit only explicitly authorized prompts and local files. Generation may incur charges. Never automatically repeat submissions or switch providers. Find outstanding receipts with media_list_tasks. Use media_get_task or media_recover for existing work. Never pass keys as tool arguments.',
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: toolList }));

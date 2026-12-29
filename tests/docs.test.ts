@@ -7,6 +7,24 @@ import { presetConfig, presets } from '../src/providers/presets.js';
 import { parseTool, toolList } from '../src/tools.js';
 
 describe('published documentation', () => {
+  it.each(['README.md', 'README.en.md'])('validates the two-step workflow in %s', async (file) => {
+    const doc = await readFile(file, 'utf8');
+    const sample = doc.match(/\{"workflow_id":[^\x60]+?\]\}/)?.[0];
+    expect(sample).toBeDefined();
+    const input = JSON.parse(sample ?? '');
+    const [, plan] = parseTool('media_plan_workflow', input);
+    expect(plan.steps).toMatchObject([
+      { tool: 'media_generate_image' },
+      { tool: 'media_generate_video', image_from: 1 },
+    ]);
+    for (const step of plan.steps ?? []) parseTool(step.tool, step.arguments);
+    const [, recover] = parseTool('media_run_workflow', {
+      ...input,
+      plan_id: '0'.repeat(64),
+      recover_only: true,
+    });
+    expect(recover.recover_only).toBe(true);
+  });
   it('keeps the exported schema, packaged templates and presets usable', async () => {
     expect(JSON.parse(await readFile('docs/config.schema.json', 'utf8'))).toEqual(schema());
     for (const f of await readdir('examples'))
@@ -48,7 +66,17 @@ describe('published documentation', () => {
         const [path, heading] = url.split('#');
         const target = resolve(dirname(file), path || file);
         expect(existsSync(target), url).toBe(true);
-        if (heading) expect(await readFile(target, 'utf8')).toContain(`# ${heading}`);
+        if (heading) {
+          const markdown = await readFile(target, 'utf8');
+          const headings = Array.from(markdown.matchAll(/^#{1,6}\s+(.+)$/gm), ([, title]) =>
+            title
+              ?.trim()
+              .toLowerCase()
+              .replace(/[^\p{L}\p{N}_ -]/gu, '')
+              .replaceAll(' ', '-'),
+          );
+          expect(headings, url).toContain(heading);
+        }
       }
       for (const [, json] of doc.matchAll(/\x60{3}json\r?\n([\s\S]*?)\x60{3}/g))
         expect(() => parseConfig(JSON.parse(json ?? ''))).not.toThrow();

@@ -84,10 +84,10 @@ export function render(value: unknown, variables: Record<string, unknown>): unkn
 function customOptions(op: Operation, input: Generation) {
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(input.params ?? {}))
-    requireThat(Object.hasOwn(op.params, k), 'Unknown parameter. Check media_list_models.');
+    requireThat(Object.hasOwn(op.params, k), 'Unknown parameter. Check media_list_models.', 'params');
   for (const [k, spec] of Object.entries(op.params)) {
     const v = input.params?.[k] ?? spec.default;
-    requireThat(typeof v === spec.type, 'Missing or invalid parameter. Check media_list_models.');
+    requireThat(typeof v === spec.type, 'Missing or invalid parameter. Check media_list_models.', 'params');
     if (spec.type === 'number')
       requireThat(
         typeof v === 'number' &&
@@ -95,11 +95,13 @@ function customOptions(op: Operation, input: Generation) {
           v >= (spec.min ?? -Infinity) &&
           v <= (spec.max ?? Infinity),
         'Number outside model limits.',
+        'params',
       );
     if (spec.type === 'string')
       requireThat(
         typeof v === 'string' && v.length <= 2048 && (!spec.choices || spec.choices.includes(v)),
         'Invalid model option.',
+        'params',
       );
     out[k] = v;
   }
@@ -130,6 +132,7 @@ export function validateControls(target: Target, input: Generation) {
     requireThat(
       supported.includes(field),
       `The selected template cannot set ${field}. Check media_list_models.`,
+      field,
     );
   }
 }
@@ -137,10 +140,15 @@ export function variablesFor(target: Target, input: Generation) {
   const { profile: p, op, action, model } = target;
   const kind = medium(action);
   const prompt = (action === 'speech' ? input.text : input.prompt)?.trim();
-  requireThat(prompt && prompt.length <= 12000, 'Supply a prompt or speech text of 1 to 12000 characters.');
+  requireThat(
+    prompt && prompt.length <= 12000,
+    'Supply a prompt or speech text of 1 to 12000 characters.',
+    action === 'speech' ? 'text' : 'prompt',
+  );
   requireThat(
     !op.prompt_max || prompt.length <= op.prompt_max,
     'Text exceeds the selected provider limit.',
+    action === 'speech' ? 'text' : 'prompt',
   );
   const vars: Record<string, unknown> = { model, prompt };
   if (kind !== 'audio') {
@@ -148,28 +156,41 @@ export function variablesFor(target: Target, input: Generation) {
     const [width, height] = sizeOf(size);
     Object.assign(vars, { size, width, height });
     if (kind === 'video')
-      requireThat(!p.videos?.sizes || p.videos.sizes.includes(size), 'Unsupported video size.');
+      requireThat(!p.videos?.sizes || p.videos.sizes.includes(size), 'Unsupported video size.', 'size');
   }
   if (kind === 'image') {
+    requireThat(
+      !target.settings?.sizes || target.settings.sizes.includes(String(vars.size)),
+      'Unsupported image size.',
+      'size',
+    );
     const n = input.n ?? 1;
     requireThat(
       Number.isInteger(n) && n >= 1 && n <= (p.images?.max_count ?? 1),
       'Invalid image count. Check max_count.',
+      'n',
     );
     vars.n = n;
     if (p.images?.response_format !== 'omit') vars.response_format = p.images?.response_format;
   } else if (action === 'speech') {
+    const voice = input.voice || p.audio?.voice;
+    requireThat(
+      !target.settings?.voices || (voice && target.settings.voices.includes(voice)),
+      'Unsupported voice.',
+      'voice',
+    );
     Object.assign(vars, {
       text: prompt,
-      voice: input.voice || p.audio?.voice,
+      voice,
       speed: input.speed ?? p.audio?.speed,
     });
   } else {
     const duration = input.duration ?? (kind === 'video' ? p.videos?.duration : p.audio?.duration);
-    requireThat(duration && duration > 0 && duration <= 3600, 'Invalid duration.');
+    requireThat(duration && duration > 0 && duration <= 3600, 'Invalid duration.', 'duration');
     requireThat(
       !op.duration_range || (duration >= op.duration_range[0] && duration <= op.duration_range[1]),
       'Unsupported duration.',
+      'duration',
     );
     vars.duration = duration;
     if (op.body) vars.duration_ms = Math.round(duration * 1000);
@@ -177,6 +198,7 @@ export function variablesFor(target: Target, input: Generation) {
       requireThat(
         !p.videos?.durations || p.videos.durations.includes(duration),
         'Unsupported video duration.',
+        'duration',
       );
       const fps = input.fps ?? p.videos?.fps;
       if (fps !== undefined) vars.fps = fps;
@@ -186,12 +208,13 @@ export function variablesFor(target: Target, input: Generation) {
 }
 export function validateReferenceCount(target: Target, count: number) {
   const limit = maxInputImages(target.op, target.action);
-  requireThat(!limit || count, 'This operation requires a reference image.');
+  requireThat(!limit || count, 'This operation requires a reference image.', 'images');
   requireThat(
     count <= limit,
     limit === 1
       ? 'This template accepts a single image only (max_input_images: 1).'
       : `Too many reference images. Check max_input_images (limit ${limit}).`,
+    'images',
   );
 }
 export async function prepare(target: Target, input: Generation, images: FileInput[]): Promise<Prepared> {

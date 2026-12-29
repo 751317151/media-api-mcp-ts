@@ -92,6 +92,23 @@ describe('isolated public downloads', () => {
       'Accept-Encoding': 'identity',
     });
   });
+  it('backs off transient HTTP failures without losing Range state or retrying permanent failures', async () => {
+    const throttled = wire(429, { 'retry-after': '0' });
+    const net = mock(
+      wire(200, { 'content-length': '8' }, ['abcd']),
+      throttled,
+      wire(206, { 'content-range': 'bytes 0-7/8' }, ['abcdefgh']),
+    );
+    expect(await run(net)).toBe('abcdefgh');
+    expect(throttled.close).toHaveBeenCalledTimes(1);
+    expect(net.request.mock.calls[2]?.[2].Range).toBe('bytes=0-');
+    const blocked = mock(wire(403, {}));
+    await expect(run(blocked)).rejects.toThrow(/403/);
+    expect(blocked.request).toHaveBeenCalledTimes(1);
+    const busy = mock(wire(503, {}), wire(503, {}), wire(503, {}));
+    await expect(run(busy)).rejects.toThrow(/503/);
+    expect(busy.request).toHaveBeenCalledTimes(3);
+  });
   it('handles ignored ranges cleanly', async () => {
     const net = mock(
       wire(200, { 'content-length': '9' }, ['partial']),

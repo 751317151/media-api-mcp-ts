@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "default": "mengma",
+  "profiles": {
+    "mengma": {
+      "base_url": "https://mengmaai.pro/v1",
+      "auth": { "type": "bearer", "key_env": "MENGMA_API_KEY" },
+      "model": "gpt-image-2.6-flare",
+      "images": {
+        "response_format": "url",
+        "generate": { "path": "images/generations" },
+        "from_image": {
+          "path": "images/generations",
+          "transport": "multipart",
+          "image_field": "auto",
+          "max_input_images": 4
+        }
+      }
+    }
+  }
+}

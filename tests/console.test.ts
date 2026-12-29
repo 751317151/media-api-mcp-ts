@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { consoleServer } from '../src/console.js';
 import { starter } from '../src/core/config.js';
+import { hash, TaskStore } from '../src/tasks/store.js';
 import { makePng, sandbox } from './support.js';
 
 async function fixture() {
@@ -24,6 +25,34 @@ async function fixture() {
   return { ...paths, call, base, token };
 }
 describe('local operator console', () => {
+  it('keeps the correct recovery tool for older receipts past the first 100 tasks', async () => {
+    const { root, config, call } = await fixture();
+    await writeFile(config, JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none')));
+    const store = new TaskStore(config);
+    const oldest = '0'.repeat(32);
+    try {
+      const now = Date.now();
+      store.transaction(() => {
+        const row = store.db.prepare('INSERT INTO receipts VALUES(?,?,?,?,?,NULL,NULL)');
+        for (let i = 0; i < 101; i++) {
+          row.run(
+            i.toString(16).padStart(32, '0'),
+            hash(root),
+            now - 101 + i,
+            now + 60000,
+            Buffer.alloc(1),
+          );
+        }
+        store.db.prepare('INSERT INTO flow_receipts VALUES(?,?)').run(oldest, 'test-step');
+      });
+    } finally {
+      store.close();
+    }
+    const { tasks, receipts } = await (await call('/api/state')).json();
+    expect(receipts).toHaveLength(101);
+    expect(tasks).toHaveLength(101);
+    expect(tasks.at(-1)).toMatchObject({ task_id: oldest, resume_with: 'media_run_workflow' });
+  });
   it('serializes edits across console instances and refuses busy or unrelated backups', async () => {
     const { config, call, root } = await fixture();
     const other = await consoleServer(root, 0, config);
@@ -73,6 +102,7 @@ describe('local operator console', () => {
       'flux',
       'runway',
       'elevenlabs',
+      'mengma',
     ]);
     expect(first.headers.get('cache-control')).toBe('no-store');
     expect(await first.json()).toMatchObject({ config: null, models: [], receipts: [] });

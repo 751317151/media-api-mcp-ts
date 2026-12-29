@@ -8,6 +8,14 @@ textarea {
   font: inherit;
 }
 
+.model-tags {
+  display: block;
+  max-width: 18ch;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+  color: var(--quiet);
+}
+
 :root {
   font-family: Inter, "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   color: #172f30;
@@ -418,7 +426,7 @@ td {
 td {
   border-top: 1px solid #dfebe5;
 }
-.table-wrap td code {
+.table-wrap :where(td) code {
   font-size: 11px;
   color: var(--quiet);
   word-break: break-word;
@@ -585,12 +593,78 @@ td {
   padding: 0;
   margin: 0;
 }
-.receipts li {
-  padding: 13px 15px;
-  display: flex;
-  flex-wrap: wrap;
+.receipt-head {
   align-items: center;
-  gap: 10px;
+}
+.receipt-head select {
+  min-height: 40px;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1px solid var(--stroke);
+  color: var(--ink);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+}
+.receipt-head select:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.receipts li {
+  padding: 15px;
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr) minmax(150px, 190px);
+  align-items: center;
+  gap: 14px;
+  line-height: 1.55;
+  font-size: 13px;
+}
+.receipts li > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.receipt-state {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.receipt-state progress {
+  width: 100px;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.receipt-detail > code {
+  user-select: all;
+  font-size: 13px;
+}
+.receipt-times {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.receipt-times strong {
+  color: #874209;
+  font-size: 12px;
+}
+.receipt-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 14px;
+}
+@media (max-width: 900px) {
+  .receipts li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .receipts li > .receipt-state {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .receipt-times {
+    text-align: left;
+  }
 }
 .receipts li + li {
   border-top: 1px solid var(--stroke);

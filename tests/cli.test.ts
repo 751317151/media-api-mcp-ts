@@ -24,6 +24,22 @@ function capture() {
   return { info, errors };
 }
 describe('CLI', () => {
+  it('exports one validated profile without key bindings or overwriting and imports it into a new config', async () => {
+    const { config, base, root } = await sandbox();
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    capture();
+    expect(await main(['init', '--preset', 'mengma,runway'])).toBe(0);
+    const out = join(base, 'copy.json');
+    const args = ['export-profile', '--profile', 'mengma', '--write', out];
+    expect(await main(args)).toBe(0);
+    expect(await main(args)).toBe(1);
+    const raw = await readFile(out, 'utf8');
+    expect(raw).not.toMatch(/key_env|MENGMA_API_KEY|runway/);
+    expect(JSON.parse(raw).profiles.mengma.images.from_image.transport).toBe('multipart');
+    vi.stubEnv('MEDIA_API_CONFIG', join(base, 'settings', 'second.json'));
+    expect(await main(['init', '--from', out])).toBe(0);
+    expect(await main(['worker', '--once', '--root', root])).toBe(0);
+  });
   it('combines presets, preserves the first default for each capability and only forwards environment names', async () => {
     const { config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);
@@ -107,16 +123,24 @@ describe('CLI', () => {
     expect(await main(['doctor'])).toBe(1);
   });
   it('renders configuration for Codex and generic clients and exports schema', async () => {
-    const { base } = await sandbox();
+    const { base, config } = await sandbox();
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    vi.stubEnv('MEDIA_API_TASK_KEY', undefined);
     const { info } = capture();
     const p = join(base, 'schema.json');
     const json = JSON.parse(registration('json'));
     expect(json.mcpServers.media_api.command).toBe(process.execPath);
     expect(json.mcpServers.media_api.args.at(-1)).toBe('serve');
-    const codex = registration('codex');
+    const codex = registration('codex', ['MEDIA_API_CONFIG']);
     expect(codex).toContain('tool_timeout_sec = 720');
     for (const item of toolList)
-      if (item.name.includes('generate') || item.name.includes('edit') || item.name.includes('cancel'))
+      if (
+        item.name.includes('generate') ||
+        item.name.includes('edit') ||
+        item.name.includes('cancel') ||
+        item.name === 'media_run_workflow' ||
+        item.name === 'media_set_asset_tags'
+      )
         expect(codex).toContain(item.name);
     expect(await main(['client-config', 'codex'])).toBe(0);
     expect(info).toHaveBeenLastCalledWith(codex);
@@ -192,6 +216,8 @@ describe('actual MCP protocol', () => {
     const report = await selfTest();
     expect(report).toContain('PASS');
     expect(report).toContain('image-to-image');
-    expect(report).toContain('GET');
+    expect(report).toContain('workflow restart');
+    expect(report).toContain('recover_only');
+    expect(report).toContain('4 mock POSTs + 2 GETs');
   });
 });

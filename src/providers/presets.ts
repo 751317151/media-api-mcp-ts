@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { actions, operation, parseConfig } from '../core/config.js';
 import { requireThat } from '../core/errors.js';
 
-export const presets = ['openai', 'gemini', 'flux', 'runway', 'elevenlabs'] as const;
+export const presets = ['openai', 'gemini', 'flux', 'runway', 'elevenlabs', 'mengma'] as const;
 /** One file per preset, shared with the examples, CLI and local console. */
 export async function presetConfig(names: string, useKeyStore = false) {
   const profiles: Record<string, unknown> = {};

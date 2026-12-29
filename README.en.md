@@ -14,7 +14,7 @@ npm run build
 node dist/cli.js self-test
 ```
 
-The offline test starts a temporary loopback API and two independent stdio MCP processes. It verifies discovery, project switching, restart recovery and image-to-image generation from the recovered file. It checks that the new result and original have the expected bytes and that the mock received two submissions and one query. No provider keys are needed.
+The offline test starts a temporary loopback API and two independent stdio MCP processes. It verifies discovery, project switching, restart recovery and image-to-image generation from the recovered file. It checks that the new result and original have the expected bytes and that the mock received four submissions and two queries including a workflow resumed after restart. It verifies that repeated `recover_only` calls stop before the next upload, then continues the workflow and checks the saved output. No provider keys are needed.
 
 If you received a packaged archive, you can instead install it in a permanent folder with `npm install ./media-api-mcp-ts-0.2.0.tgz`. Use `node node_modules/media-api-mcp-ts/dist/cli.js` in place of `node dist/cli.js` in the commands below.
 
@@ -50,6 +50,14 @@ Replace the example address and model. The starter profile uses `images/generati
 
 For advanced integrations start with [profiles.json](examples/profiles.json) or [multimedia.json](examples/multimedia.json). These examples are placeholders. Profiles support JSON, multipart uploads, raw media bytes, Base64, custom headers for authentication, typed request templates, constrained model options and asynchronous polling. Remote APIs require HTTPS. Loopback HTTP is allowed. Custom signing, OAuth flows, streaming events and multi-step file uploads require dedicated adapter code.
 
+### Import a cURL example
+
+Open **接口配置 → 表单配置 → 添加接口 → 导入 cURL** in the local console. Paste one POST example up to 32 KiB, replacing any real credentials with placeholders first. The browser parses the example locally without running commands, reading files or contacting the provider. Check the preview, choose **填入表单**, then review the draft before saving. Authentication header values, sample prompts and file names are discarded. Configure the API key or environment variable separately.
+
+The importer recognizes JSON, multipart `-F` with `image=@example.png` or repeated `image[]=@example.png`, Bearer and common API key headers. Select the capability first for custom paths. Enable same-path multipart image-to-image only if the provider supports it. The default limit is one reference for this option. Agents supply the actual images when calling MCP. For a [sample request](README.md), see the Chinese guide.
+
+Request templates preserve the example's supported fields. Review the output count limit, reference count, response format (`url`, `b64_json` or omitted), result mappings and any polling requirements. Unsupported options, redirects, query strings, pipelines and external request bodies are rejected. Use advanced JSON for other mappings.
+
 ### Migration from the Python server
 
 Finish pending tasks using the old server. Confirm the new config path is distinct, especially if you previously set `MEDIA_API_CONFIG`. Run `node dist/cli.js init --from /absolute/path/to/old/config.json`. This validates and copies the JSON without editing the old file. Both original version 1 examples are covered by tests. The new service uses its own OS credential namespace and task database. Re-enter any OS-stored keys. Old task receipts cannot be transferred. Existing output files remain in place.
@@ -67,10 +75,14 @@ Ask the agent to run `media_status` for a real project and `media_list_models` w
 
 ## Tools and task handling
 
+Generated and recovered files keep their absolute paths in `files` and `media[i].path`. Pass an authorized image’s `media[i].relative_path` directly as `image` for a variation or animation in the same project. It uses forward slashes on every platform.
+
+Use [model_settings](examples/model-settings.json) in the advanced JSON editor to set per-model limits, tags and prices. Filter `media_list_models` with `{"capability":"image","tag":"draft"}` and inspect `selection_reason` in `media_validate_request`. `enabled` is the local switch, `configured` is the local credential check and `remote_verified:null` means remote access is unknown. A disabled default requires an explicit alternative.
+
 | Tool | Usage |
 | --- | --- |
 | `media_status` | Check workspace, profiles, output paths and recovery receipts locally |
-| `media_list_models` | List configured models and options, optionally by profile or capability |
+| `media_list_models` | List configured models and options, filter by `profile`, `capability`, `model` or `tag` |
 | `media_generate_image` | Pass `prompt` and optionally `image` or `images` for image-to-image, plus supported `size`, `n` and `preview` options |
 | `media_edit_image` | Pass `prompt` and project-relative `images` |
 | `media_generate_video` | Pass `prompt` and optional `image`, `duration`, `size`, `fps` |
@@ -80,11 +92,32 @@ Ask the agent to run `media_status` for a real project and `media_list_models` w
 | `media_get_task` | Poll a `task_id` once and save completed output |
 | `media_recover` | Resume a `receipt` by GET, waiting by default |
 | `media_cancel_task` | Request cancellation by `task_id` when explicitly authorized and supported |
+| `media_plan_workflow` | Review 1–10 ordered generation steps, prices, routing and cross-profile image transfers offline. |
+| `media_run_workflow` | Execute or resume an approved plan with the same inputs and `plan_id`. Use `recover_only: true` to retrieve existing work without new submissions. |
+| `media_list_tasks` | List live receipts by `pending`, `download` or `in_use` with progress and Unix millisecond timestamps. Use `media_history` for finished submissions. |
+| `media_set_asset_tags` | Replace local project/path tags with up to 16 non-sensitive labels of 48 characters each, or clear them with `[]`. No uploads. |
+| `media_list_assets` | Page through generated outputs by UTC filename descending. Filter by `kind`, exact `tag` and filename substring `query`. Pass `next_offset` as `offset` until null. |
+| `media_get_asset` | Inspect a local `asset_id` with optional `preview:true` for a JPEG thumbnail. WAV, FLAC, MP4, M4A and MOV may include `duration_seconds` when available |
+| `media_validate_request` | Check `tool` and its generation `arguments` locally. Returns the selected profile, model, input sizes and submission estimate (null for unknown). No uploads or output writes. |
 | `media_history` | Read project submission counts and configured estimates |
 
-Use `profile` or its alias `provider`, an allowed `model` and declared `params`. A queued image request waits by default. Queued video and audio operations default to returning a local `task_id`. Wait for `poll_after_seconds` before checking again. There is no background poller. A synchronous endpoint still waits for its response. If the server cannot persist a receipt, it warns and tries to finish the job in the same call.
+Use `profile` or its alias `provider`, an allowed `model` and declared `params`. A queued image request waits by default. Queued video and audio operations default to returning a local `task_id`. Wait for `poll_after_seconds` before checking again. Background polling is off by default. You can [start a worker separately](#optional-worker-and-cost-limits). A synchronous endpoint still waits for its response. If the server cannot persist a receipt, it warns and tries to finish the job in the same call.
 
 Read `structuredContent.files`, `errors`, `warnings`, `receipts` and `submitted` even when a tool reports an error. Partial batches can save valid files. Recover each remaining receipt separately in the same project. Keep the original result mapping and output folder while resuming. The server never automatically repeats a generation POST or switches providers. Check provider records if a submission was interrupted before a receipt was issued.
+
+Use `media_list_assets` to discover matching published names in configured output folders. Image `asset_id` values work in `image` or `images` within the same workspace. IDs identify paths, so recheck files after changes. Only upload authorized images. Validate with `{"tool":"media_generate_video","arguments":{"prompt":"Pan left","image":"art/city.png"}}` via `media_validate_request`. Supply `project_dir` inside `arguments` for multiple roots. Local validation cannot guarantee write access or remote availability. Generation reads current settings and files again.
+
+For example, call `media_list_assets` with `{"kind":"image","date_from":"2026-12-01","date_to":"2026-12-07","limit":10}`. Both bounds are optional and inclusive. Filtering uses the UTC publication date in the filename before pagination.
+
+### Duplicate protection
+
+Set `request_id` on generation or edit calls to a unique ID (8–128 ASCII letters, digits, underscores or hyphens, preferably a UUID). Validation does not check or reserve the ID. Each project and config path has its own SQLite guard, retained for seven days independently of usage history. Only hashes of the scoped ID and effective inputs, a timestamp and the initial submission status are stored for this guard. Requests with an ID fail closed when storage is unavailable. The raw ID stays local. For providers that explicitly support it, set an operation's `idempotency_header` to `Idempotency-Key` or `X-Idempotency-Key`. With a request ID, the initial generation POST sends a 64-character hex digest scoped to the config path, project and ID. This option is off by default. No automatic retries are made for generation or cancellation.
+
+Task and result GETs and media downloads retry transient HTTP errors at most twice in succession. A provider wait longer than five seconds stops the automatic retry. When available, `error_field` identifies the invalid parameter, for example `images[1]` or `arguments.size` during validation.
+
+The server saves a valid `Retry-After` deadline on the affected receipt before waiting. It survives disconnects and restarts. On error check `retry_after_seconds`. Early recovery returns `pending` with `poll_after_seconds`. If `next_poll_at` reaches or exceeds `expires`, check the provider record before attempting further work. The console's **任务与用量** page shows 10 receipts per page and supports status and workflow filters.
+
+Check `error_code` and `next_action`. A repeated ID returns `duplicate_request` or `request_id_conflict` without submitting. Check existing receipts, files and provider history, especially for `unconfirmed` status. Never retry automatically under another ID. A different database, deleted records, expired guards or omitted IDs cannot prevent duplicate billing.
 
 ### Image-to-image
 
@@ -119,3 +152,35 @@ For stateless Streamable HTTP set a strong random `MEDIA_API_HTTP_TOKEN` of at l
 ## Development
 
 Run `npm run check` for types, lint, builds, coverage and stdio verification. Regenerate the schema with `npm run schema`. Run `npm run test:ui` with a local Chromium browser, optionally selected by `MEDIA_TEST_BROWSER`. Run `npm run test:package` to install a temporary production package and verify its CLI, example files, schema and web assets. `npm pack` creates a local archive without publishing.
+
+### Optional worker and cost limits
+
+Run `node dist/cli.js worker --root "/absolute/project"` separately to poll and download existing receipts after the MCP client exits. Add `--once` for one pass over due tasks. Stop with Ctrl+C. Reuse the same config and receipt credentials. The worker never submits or cancels jobs.
+
+The worker reads the root `max_concurrency` at startup (default 4). It processes due receipts in order of expiry and uses spare capacity to handle new jobs while a slow request is still open. Set it to 1 for serial processing and restart the worker after changing the limit. A single pass waits for all jobs selected in that pass to finish their attempt.
+
+Optional root setting `"budget":{"per_request_usd":0.1,"daily_usd":2,"monthly_usd":20,"max_count":2,"max_duration_seconds":10}`. Amounts use estimated cost per POST rounded up to microdollars. Monetary caps reject missing prices. Reservations count attempted submissions even after errors or cancellation, across all projects sharing the configuration. UTC day and month totals only cover periods when monetary limits were enabled. The ledger is independent of history and cleaned after 32 days. Check `media_status` for estimates and your provider for actual billing. Duration controls apply to video, sound effects and music. Profile-level `max_concurrency` caps simultaneous generation POSTs. Excess requests return `profile_busy`.
+
+The [Mengma preset](examples/mengma.json) uses `MENGMA_API_KEY` and a shared JSON/multipart endpoint. Only tested on loopback. Use `node dist/cli.js export-profile --profile mengma --write ./copy.json` to copy one profile without credential bindings. Inspect custom template literals, URLs and headers before sharing. Use `init --from ./copy.json` for a fresh configuration.
+
+### Ordered workflows
+
+Pass `{"workflow_id":"product-demo-001","steps":[{"tool":"media_generate_image","arguments":{"prompt":"A white cup"}},{"tool":"media_generate_video","image_from":1,"arguments":{"prompt":"Move closer"}}]}` to `media_plan_workflow` with image and image-to-video profiles configured. Use a unique ID of 8–128 letters, digits, underscores or hyphens. Supply `project_dir` at the top level where required. Steps produce one output each. Only earlier images may be referenced by one-based `image_from`. Omit it for independent steps. Omit `image`, `images`, `project_dir`, `wait`, `preview` and `request_id` inside steps.
+
+Review models, `estimated_usd`, `unpriced_steps` and `cross_profile_steps`. A null estimate means unknown prices. Planning reserves no funds. Each submission checks limits again. Once approved, pass the same inputs plus `plan_id` to `media_run_workflow`. Set `allow_cross_profile: true` only with explicit permission to share images between profiles.
+
+On `pending` wait for `poll_after_seconds`. Follow `resume_with` in task listings. The worker and ordinary recovery tools leave workflow receipts alone. **Normal recovery can submit later paid steps.**
+
+| Goal | How to proceed |
+| --- | --- |
+| Review progress and costs | Repeat `media_plan_workflow` with the original inputs. Check `completed_steps` and `blocked_step`. Only unsubmitted steps count toward `remaining_steps` and `remaining_estimated_usd`. An unknown remaining price yields `null`. |
+| Retrieve the current result only | Add `"recover_only":true` to the original `media_run_workflow` arguments including `plan_id`. This never uploads or submits. It returns `pending` while waiting, `paused` with `next_step` before new work, or `completed` after the last step. Repeating it is safe. |
+| Continue generation | Review the remaining costs and obtain approval, then remove `recover_only` and run the same plan. Cross-profile transfers still require explicit permission. |
+
+You can retrieve an existing result even if another task has exhausted the budget. The service checks all remaining steps before resuming generation. Each submission checks the remaining estimate against shared daily and monthly caps and reserves only its own cost. Other clients can still spend the balance between steps.
+
+Check files and provider records on `uncertain` or `check_provider_history`. Never switch IDs for automatic retries. Failed, cancelled or expired remote tasks are not resubmitted. Changed plans and replaced source images block reuse.
+
+Keep the original arguments. SQLite checkpoints persist independently of history retention and contain hashes, receipt IDs, asset IDs and relative paths, excluding prompts and credentials. Removing the database loses recovery and duplicate protection.
+
+The console can preview missing fields from a matching preset with the same name and base URL. Review the advanced JSON and save explicitly to apply changes.

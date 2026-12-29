@@ -63,6 +63,47 @@ export function publicAddress(value: string) {
   if (address.range() !== 'unicast') return false;
   return address.kind() === 'ipv4' || (address.toByteArray()[0] ?? 0) >> 5 === 1;
 }
+// A long Retry-After is a reason to stop. Never shorten a provider's requested wait.
+class TemporaryHttpError extends Problem {
+  constructor(
+    message: string,
+    readonly wait: number,
+  ) {
+    super(message);
+  }
+}
+type RetryNotice = (until: number) => void;
+function checkHttp(response: Wire, source: string, onRetryAfter?: RetryNotice) {
+  const { status, headers } = response;
+  if (status >= 200 && status < 300) return;
+  const message = `${source} returned HTTP ${status}.`;
+  if ([408, 429, 500, 502, 503, 504, 524].includes(status)) {
+    const retry = headers['retry-after']?.trim();
+    const now = Date.now();
+    const wait = !retry
+      ? 0
+      : /^\d+$/.test(retry)
+        ? Number(retry) * 1000
+        : Math.max(0, Date.parse(retry) - now);
+    // Persist before sleeping so a disconnect or process exit cannot shorten the wait.
+    // Bound extreme values beyond the maximum seven-day receipt lifetime.
+    if (wait > 0) onRetryAfter?.(now + Math.min(wait, 8 * 86400000));
+    if (!Number.isNaN(wait)) throw new TemporaryHttpError(message, wait);
+  }
+  fail(message);
+}
+function retryDelay(attempt: number, error: unknown) {
+  return Math.max(150 * 2 ** attempt, error instanceof TemporaryHttpError ? error.wait : 0);
+}
+function transient(error: unknown) {
+  return (
+    (error instanceof TemporaryHttpError && error.wait <= 5000) ||
+    (error instanceof Error &&
+      ['ECONNRESET', 'EPIPE', 'EAI_AGAIN', 'ETIMEDOUT', 'ERR_STREAM_PREMATURE_CLOSE'].includes(
+        (error as NodeJS.ErrnoException).code ?? '',
+      ))
+  );
+}
 const publicNetwork: Network = {
   async resolve(host) {
     return (await lookup(host, { all: true })).map((obj) => obj.address);
@@ -113,6 +154,7 @@ export interface ProviderRequest {
   out: string;
   limit: number;
   cancel?: boolean;
+  onRetryAfter?: RetryNotice;
 }
 export interface ResponseData {
   file?: string;
@@ -132,6 +174,20 @@ export class ProviderClient {
     this.secure.destroy();
   }
   async call(req: ProviderRequest): Promise<ResponseData> {
+    if (req.method !== 'GET' || req.cancel || req.body) return this.attempt(req);
+    for (let retry = 0; ; retry++) {
+      try {
+        return await this.attempt(req);
+      } catch (error) {
+        this.signal.throwIfAborted();
+        if (retry >= 2 || !transient(error)) throw error;
+        const wait = retryDelay(retry, error);
+        this.trace.mark(`GET retry ${retry + 1} after ${wait} ms`);
+        await delay(wait, undefined, { signal: this.signal });
+      }
+    }
+  }
+  private async attempt(req: ProviderRequest): Promise<ResponseData> {
     const { trace, signal } = this;
     const url = new URL(req.url);
     const agent = url.protocol === 'https:' ? this.secure : this.plain;
@@ -151,7 +207,7 @@ export class ProviderClient {
     const res = await wire(url, { method: req.method, agent, headers }, signal, req.body?.body);
     try {
       trace.mark(`${req.method} HTTP ${res.status} reading response`);
-      requireThat(res.status >= 200 && res.status < 300, `Provider returned HTTP ${res.status}.`);
+      checkHttp(res, 'Provider', req.method === 'GET' ? req.onRetryAfter : undefined);
       if (res.status === 204 || req.cancel) return { json: {} };
       const mime = res.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
       const binary = mime?.startsWith(`${req.kind}/`) || mime === 'application/octet-stream';
@@ -292,6 +348,7 @@ export async function download(
   trace: Trace,
   signal: AbortSignal,
   network: Network = publicNetwork,
+  onRetryAfter?: RetryNotice,
 ) {
   let url = downloadURL(raw);
   const file = await open(path, 'r+');
@@ -321,16 +378,20 @@ export async function download(
             await partial.reset(file);
             break;
           }
+          checkHttp(response, 'Download', onRetryAfter);
           await partial.consume(response, file, max, trace, signal);
           return;
         } catch (error) {
           signal.throwIfAborted();
-          if (error instanceof Problem) throw error;
+          if (error instanceof Problem && !transient(error)) throw error;
           stalls = partial.count > before ? 0 : stalls + 1;
           trace.mark(`Interrupted GET ${i + 1}, kept ${partial.count} bytes`);
+          if ((stalls >= 3 || i >= 23) && error instanceof TemporaryHttpError) throw error;
           requireThat(stalls < 3 && i < 23, 'Download stalled. Try the recovery receipt.');
+          response?.close();
+          response = undefined;
           if (partial.size === undefined) await partial.reset(file);
-          await delay(150 * (1 + stalls), undefined, { signal });
+          await delay(retryDelay(Math.max(0, stalls - 1), error), undefined, { signal });
         } finally {
           response?.close();
         }

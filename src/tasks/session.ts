@@ -1,21 +1,24 @@
 import { existsSync } from 'node:fs';
+import { namesIn } from '../core/capabilities.js';
 import {
   actions,
   type Config,
   maxInputImages,
   medium,
   modelsFor,
+  modelTarget,
   operation,
   outputFor,
   type Target,
 } from '../core/config.js';
 import { authHeaders } from '../core/credentials.js';
-import { IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from '../core/errors.js';
+import { fail, IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from '../core/errors.js';
 import type { Trace } from '../core/trace.js';
 import { type Context, outputFolder, workspace } from '../core/workspace.js';
 import { controlsFor, endpoint } from '../providers/adapter.js';
 import type { Arguments } from '../tools.js';
-import { type Claim, type Receipt, TaskStore, taskPath } from './store.js';
+import { spending } from './limits.js';
+import { type Claim, type Receipt, readStore, TaskStore, taskPath } from './store.js';
 
 export function mediaLimit(t: Target) {
   const kind = medium(t.action);
@@ -25,51 +28,71 @@ export function mediaLimit(t: Target) {
 }
 export async function discover(cfg: Config, args: Arguments) {
   const models = [];
-  for (const [profile, p] of Object.entries(cfg.profiles)) {
+  for (const [profile, source] of Object.entries(cfg.profiles)) {
     if (args.profile && args.profile !== profile) continue;
-    const configured = await authHeaders(profile, p).then(
+    const configured = await authHeaders(profile, source).then(
       () => true,
       () => false,
     );
     for (const a of actions) {
-      const op = operation(p, a);
-      if (!op || (args.capability && args.capability !== a)) continue;
-      const kind = medium(a);
-      const controls = controlsFor(op, a);
-      const inputs = maxInputImages(op, a);
-      const limits =
-        kind === 'image'
-          ? {
-              size: controls.includes('size') ? p.images?.size : undefined,
-              max_count: controls.includes('n') ? p.images?.max_count : 1,
-            }
-          : kind === 'video'
+      const base = operation(source, a);
+      if (!base || (args.capability && args.capability !== a)) continue;
+      const ids = modelsFor(source, base);
+      for (const model of ids) {
+        if (args.model && args.model !== model) continue;
+        const { profile: p, op, settings } = modelTarget(profile, source, a, base, model);
+        if (args.tag && !settings?.tags?.includes(args.tag)) continue;
+        const kind = medium(a);
+        const controls = controlsFor(op, a);
+        const inputs = maxInputImages(op, a);
+        const limits =
+          kind === 'image'
             ? {
-                size: p.videos?.size,
-                sizes: p.videos?.sizes,
-                duration: p.videos?.duration,
-                durations: p.videos?.durations,
-                fps: p.videos?.fps,
+                size: controls.includes('size') ? p.images?.size : undefined,
+                sizes: settings?.sizes,
+                response_format:
+                  !op.body || namesIn(op.body).has('response_format')
+                    ? p.images?.response_format
+                    : undefined,
+                max_count: controls.includes('n') ? p.images?.max_count : 1,
               }
-            : a === 'speech'
-              ? { voice: p.audio?.voice, speed: p.audio?.speed }
-              : { duration: p.audio?.duration };
-      for (const model of modelsFor(p, op))
+            : kind === 'video'
+              ? {
+                  size: controls.includes('size') ? p.videos?.size : undefined,
+                  sizes: controls.includes('size') ? p.videos?.sizes : undefined,
+                  duration: controls.includes('duration') ? p.videos?.duration : undefined,
+                  durations: controls.includes('duration') ? p.videos?.durations : undefined,
+                  fps: controls.includes('fps') ? p.videos?.fps : undefined,
+                }
+              : a === 'speech'
+                ? {
+                    voice: controls.includes('voice') ? p.audio?.voice : undefined,
+                    voices: settings?.voices,
+                    speed: controls.includes('speed') ? p.audio?.speed : undefined,
+                  }
+                : { duration: controls.includes('duration') ? p.audio?.duration : undefined };
         models.push({
+          enabled: settings?.enabled ?? true,
+          tags: settings?.tags ?? [],
+          default_model: model === ids[0],
+          transport: op.transport,
+          remote_verified: null,
           profile,
           model,
           capability: a,
           configured,
           async: Boolean(op.poll),
           cancellable: Boolean(op.poll?.cancel),
+          provider_idempotency: Boolean(op.idempotency_header),
           params: op.params,
           controls,
           ...(inputs ? { max_input_images: inputs } : {}),
           estimated_usd: op.cost_usd,
           prompt_max: op.prompt_max,
-          duration_range: op.duration_range,
+          duration_range: controls.includes('duration') ? op.duration_range : undefined,
           ...limits,
         });
+      }
     }
   }
   return { models, default: cfg.default, defaults: cfg.defaults };
@@ -93,10 +116,20 @@ export async function status(cfg: Config, config: string, args: Arguments, ctx: 
       () => false,
     );
     const operations = actions.filter((a) => operation(p, a)).map((a) => (a === 'image' ? 'generate' : a));
-    profiles[name] = { configured, operations, size: p.images?.size, max_count: p.images?.max_count };
+    const image = operation(p, 'image');
+    const target = image ? modelTarget(name, p, 'image', image, modelsFor(p, image)[0] ?? '') : undefined;
+    const controls = image ? controlsFor(image, 'image') : [];
+    profiles[name] = {
+      configured,
+      operations,
+      default_image_enabled: target ? (target.settings?.enabled ?? true) : undefined,
+      size: controls.includes('size') ? target?.profile.images?.size : undefined,
+      max_count: controls.includes('n') ? target?.profile.images?.max_count : target ? 1 : undefined,
+    };
     if (!configured && name === cfg.default) error = true;
   }
   const info: Record<string, unknown> = { version: VERSION, default: cfg.default, profiles };
+  if (cfg.budget) info.budget = { ...cfg.budget, ...readStore(config, (store) => spending(store)) };
   try {
     const root = await workspace(args.project_dir, ctx);
     const output = await outputFolder(root, cfg.output, false);
@@ -128,6 +161,7 @@ export function recordFor(
     n,
     covered: [],
     mapping: t.op.result,
+    pollSeconds: kind === 'poll' ? poll?.interval : undefined,
     history,
     max: mediaLimit(t),
     endpoint: poll ? endpoint(t.profile, poll.path, '{id}') : '',
@@ -143,7 +177,14 @@ export class Session {
   readonly historyDays: number;
   readonly store?: TaskStore;
   history?: string;
-  constructor(config: string, root: string, trace: Trace, days: number) {
+  private submissionKey?: string;
+  constructor(
+    config: string,
+    root: string,
+    trace: Trace,
+    days: number,
+    private readonly step?: string,
+  ) {
     this.root = root;
     this.trace = trace;
     this.historyDays = days;
@@ -153,6 +194,23 @@ export class Session {
     } catch {
       trace.warn('Local task storage unavailable. Interrupted work may not be recoverable.');
     }
+  }
+  reserve(requestId: string, digest: string) {
+    requireThat(this.store, 'Local storage unavailable. Cannot protect request_id. No submission made.');
+    const claim = this.store.reserve(this.root, requestId, digest);
+    if (claim.key) {
+      this.submissionKey = claim.key;
+      return claim.providerKey;
+    }
+    this.trace.duplicate = claim.conflict ? 'request_id_conflict' : 'duplicate_request';
+    this.trace.originalStatus = claim.status;
+    requireThat(
+      !claim.conflict,
+      'This request_id is already bound to different inputs. No new submission. Check provider history.',
+    );
+    fail(
+      'Duplicate request_id. No new submission. Check media_status, media_history and existing files before proceeding.',
+    );
   }
   log(t: Target, count: number) {
     try {
@@ -168,19 +226,28 @@ export class Session {
   async track(entry: Receipt, ttl: number) {
     if (!this.store) return;
     try {
-      const c = await this.store.begin(this.root, entry, ttl);
+      const c = await this.store.begin(this.root, entry, ttl, this.step);
       this.trace.receipts.add(c.code);
       return c;
     } catch {
       this.trace.warn('Could not store a recovery receipt. If interrupted, check provider history.');
     }
   }
-  async take(code: string) {
+  async take(code: string, cancel = false) {
     requireThat(this.store, 'Local task storage unavailable.');
-    const c = await this.store.claim(this.root, code);
+    const c = await this.store.claim(this.root, code, this.step, cancel);
     this.trace.receipts.add(code);
     this.history = c.entry.history;
     return c;
+  }
+  defer(c: Claim | undefined, until: number) {
+    if (!c) return;
+    this.trace.retryAt = Math.max(this.trace.retryAt ?? 0, until);
+    try {
+      this.store?.defer(c.code, until);
+    } catch {
+      this.trace.warn('Could not save the provider wait. Check retry_after_seconds before recovery.');
+    }
   }
   retire(c: Claim) {
     this.trace.receipts.delete(c.code);
@@ -209,6 +276,16 @@ export class Session {
   }
   close() {
     if (!this.store) return;
+    if (this.submissionKey) {
+      try {
+        this.store.finishSubmission(
+          this.submissionKey,
+          this.trace.status === 'failed' ? 'unconfirmed' : this.trace.status,
+        );
+      } catch {
+        this.trace.warn('Could not update the original submission status. Check provider history.');
+      }
+    }
     try {
       // A failed local check or transient poll error does not change an outstanding provider task.
       const transient =

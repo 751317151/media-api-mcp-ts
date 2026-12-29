@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { Network } from '../src/core/transport.js';
 import { Gateway } from '../src/gateway.js';
 import { httpServer } from '../src/server.js';
-import { TaskStore } from '../src/tasks/store.js';
+import { TaskStore, taskPath } from '../src/tasks/store.js';
+import { importedDraft, parseCurl } from '../web/curl.js';
+import { saveDraft } from '../web/profile.js';
 import { makePng, sandbox, wav } from './support.js';
 
 const job = {
@@ -149,7 +151,367 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('runs the documented Mengma import via loopback with JSON and multipart, URL and Base64', async () => {
+  const { cfg, config, ctx, png, push, standard, calls, root } = await fixture();
+  const snippet = (await readFile('README.md', 'utf8')).match(
+    /\x60{3}bash\r?\n(curl https:\/\/mengmaai\.pro\/[^\x60]+)/,
+  )?.[1];
+  expect(snippet).toBeDefined();
+  const draft = importedDraft(parseCurl(snippet ?? ''), 'studio', true);
+  draft.profile.base_url = cfg.profiles.studio.base_url;
+  draft.profile.auth = { ...draft.profile.auth, key_env: 'LOCAL_TEST_KEY' };
+  const document = saveDraft(null, draft);
+  expect(JSON.stringify(document)).not.toMatch(/YOUR_KEY|示例/);
+  await writeFile(config, JSON.stringify(document));
+  const network: Network = {
+    resolve: async () => ['1.1.1.1'],
+    request: async (url, _address, headers) => {
+      expect(url.href).toBe('https://media.example.test/result.png');
+      expect(JSON.stringify(headers)).not.toContain(key);
+      return {
+        status: 200,
+        headers: {},
+        body: (async function* () {
+          yield png;
+        })(),
+        close: () => {},
+      };
+    },
+  };
+  const api = new Gateway({ network });
+  push({ data: [{ url: 'https://media.example.test/result.png' }] }, standard);
+  const first = await api.call('media_generate_image', { prompt: 'original' }, ctx);
+  expect(first.isError).toBe(false);
+  const [asset] = (first.structuredContent?.media ?? []) as { asset_id: string }[];
+  const second = await api.call(
+    'media_generate_image',
+    { prompt: 'variation', image: asset?.asset_id },
+    ctx,
+  );
+  expect(second.isError).toBe(false);
+  expect(calls).toHaveLength(2);
+  for (const c of calls) {
+    expect(c.path).toBe('/v1/images/generations');
+    expect(c.headers.authorization).toBe(`Bearer ${key}`);
+    expect(c.body.toString()).not.toContain('YOUR_KEY');
+  }
+  expect(JSON.parse(calls[0]?.body.toString() ?? '')).toEqual({
+    model: 'gpt-image-2.6-flare',
+    prompt: 'original',
+    n: 1,
+    size: '1024x1024',
+  });
+  const data = await new Response(new Uint8Array(calls[1]?.body ?? []), {
+    headers: { 'Content-Type': calls[1]?.headers['content-type'] ?? '' },
+  }).formData();
+  expect(data.get('prompt')).toBe('variation');
+  expect(Buffer.from(await (data.get('image') as File).arrayBuffer())).toEqual(png);
+  expect(await readdir(join(root, 'art_source', 'images'))).toHaveLength(2);
+});
+
+describe('model-specific limits and routing', () => {
+  it('uses the same per-model controls and price for discovery, validation, the wire and history', async () => {
+    const { cfg, save, call, calls, generate, standard, push } = await fixture();
+    Object.assign(cfg.profiles.studio.images.generate, {
+      model_settings: [
+        {
+          model: 'extra',
+          tags: ['illustration', '低价'],
+          size: '512x512',
+          sizes: ['512x512', '768x512'],
+          max_count: 2,
+          cost_usd: 0.01,
+          prompt_max: 10,
+          response_format: 'b64_json',
+        },
+      ],
+    });
+    await save();
+    const list = await call('media_list_models', { capability: 'image', tag: '低价' });
+    expect(list.structuredContent?.models).toEqual([
+      expect.objectContaining({
+        profile: 'studio',
+        model: 'extra',
+        size: '512x512',
+        sizes: ['512x512', '768x512'],
+        max_count: 2,
+        prompt_max: 10,
+        estimated_usd: 0.01,
+        response_format: 'b64_json',
+        tags: ['illustration', '低价'],
+        configured: true,
+        enabled: true,
+      }),
+    ]);
+    const input = { model: 'extra', prompt: 'test' };
+    const check = await call('media_validate_request', { tool: 'media_generate_image', arguments: input });
+    expect(check.structuredContent).toMatchObject({
+      valid: true,
+      estimated_usd: 0.01,
+      selection_reason: 'explicit_model',
+      max_count: 2,
+      prompt_max: 10,
+    });
+    for (const [args, field] of [
+      [{ size: '1024x1024' }, 'size'],
+      [{ n: 3 }, 'n'],
+      [{ prompt: 'longer than ten' }, 'prompt'],
+    ] as const) {
+      expect((await generate({ ...input, ...args })).structuredContent).toMatchObject({
+        submitted: false,
+        error_field: field,
+      });
+    }
+    expect(calls).toHaveLength(0);
+    push(standard, standard);
+    const made = await generate(input);
+    expect(made.structuredContent).toMatchObject({
+      model: 'extra',
+      profile: 'studio',
+      selection_reason: 'explicit_model',
+      status: 'completed',
+    });
+    expect(JSON.parse(String(calls[0]?.body))).toMatchObject({
+      model: 'extra',
+      response_format: 'b64_json',
+      size: '512x512',
+    });
+    expect((await call('media_history')).structuredContent).toMatchObject({ estimated_usd: 0.01 });
+    expect((await generate()).structuredContent).toMatchObject({
+      model: 'simple',
+      selection_reason: 'global_default',
+    });
+    expect(JSON.parse(String(calls[1]?.body))).toMatchObject({
+      model: 'simple',
+      size: '1024x1024',
+      response_format: 'url',
+    });
+  });
+  it('keeps a disabled default blocked without switching providers or breaking explicit choices', async () => {
+    const { cfg, save, call, calls, generate, push, standard } = await fixture();
+    Object.assign(cfg.profiles.studio.images.generate, {
+      model_settings: [{ model: 'simple', enabled: false, size: '640x640', max_count: 1 }],
+    });
+    await save();
+    expect((await call('media_status')).structuredContent).toMatchObject({
+      profiles: { studio: { size: '640x640', max_count: 1, default_image_enabled: false } },
+    });
+    expect((await generate()).structuredContent).toMatchObject({ submitted: false, error_field: 'model' });
+    expect((await generate({ model: 'simple' })).isError).toBe(true);
+    const models = (await call('media_list_models', { profile: 'studio', capability: 'image' }))
+      .structuredContent?.models;
+    expect(models).toEqual([
+      expect.objectContaining({ enabled: false, configured: true }),
+      expect.objectContaining({ model: 'extra', enabled: true }),
+    ]);
+    expect(calls).toHaveLength(0);
+    push(standard);
+    expect((await generate({ profile: 'studio', model: 'extra' })).structuredContent).toMatchObject({
+      status: 'completed',
+      selection_reason: 'explicit_profile_model',
+    });
+    expect(calls).toHaveLength(1);
+  });
+  it('honors different reference counts and voices, including per-capability defaults', async () => {
+    const { cfg, save, call, calls } = await fixture();
+    Object.assign(cfg, { defaults: { speech: 'sound' } });
+    Object.assign(cfg.profiles.sound.audio.speech, {
+      model_settings: [{ model: 'voice', voice: 'alto', voices: ['alto', 'tenor'] }],
+    });
+    Object.assign(cfg.profiles.studio.images.edit, {
+      model_settings: [{ model: 'simple', max_input_images: 1 }],
+    });
+    await save();
+    const check = (tool: string, args: unknown) =>
+      call('media_validate_request', { tool, arguments: args });
+    expect((await check('media_generate_speech', { text: 'hi' })).structuredContent).toMatchObject({
+      valid: true,
+      selection_reason: 'capability_default',
+    });
+    expect(
+      (await check('media_generate_speech', { text: 'hi', voice: 'other' })).structuredContent?.error_field,
+    ).toBe('arguments.voice');
+    expect(
+      (await check('media_edit_image', { images: ['one.png', 'two.png'], prompt: 'hi' })).structuredContent
+        ?.error_field,
+    ).toBe('arguments.images');
+    expect(
+      (await check('media_generate_audio', { prompt: 'test' })).structuredContent?.selection_reason,
+    ).toBe('only_match');
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe('offline discovery and paid-call preflight', () => {
+  it('checks generation offline with real routing and no output, database or remote request', async () => {
+    const { call, root, config, other, calls, png, cfg, save } = await fixture();
+    const check = (tool: string, args: Record<string, unknown>) =>
+      call('media_validate_request', { tool, arguments: args });
+    const prompt = 'PRIVATE_PROMPT';
+    const result = await check('media_generate_image', { prompt, n: 2 });
+    expect(result.isError).toBe(false);
+    expect(result.structuredContent).toMatchObject({
+      valid: true,
+      submitted: false,
+      capability: 'image',
+      profile: 'studio',
+      model: 'simple',
+      requested: 2,
+      estimated_usd: 0.03,
+      input_images: 0,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE|127\.0\.0\.1/);
+    expect(result.structuredContent?.max_count).toBe(4);
+    Object.assign(cfg.profiles.studio.images.generate, {
+      body: { prompt: '{{prompt}}', model: '{{model}}' },
+    });
+    await save();
+    expect((await check('media_generate_image', { prompt })).structuredContent?.max_count).toBe(1);
+    expect((await check('media_generate_image', { prompt, n: 2 })).structuredContent).toMatchObject({
+      valid: false,
+      submitted: false,
+      error_code: 'validation_failed',
+    });
+    expect((await call('media_list_assets')).structuredContent).toEqual({
+      items: [],
+      total: 0,
+      next_offset: null,
+    });
+    expect(await readdir(root)).toEqual([]);
+    await writeFile(join(root, 'ref.png'), png);
+    const animation = await check('media_generate_video', { prompt, image: 'ref.png' });
+    expect(animation.structuredContent).toMatchObject({
+      valid: true,
+      capability: 'image_video',
+      profile: 'film',
+      async: true,
+      input_images: 1,
+      input_bytes: png.length,
+      transport: 'multipart',
+      estimated_usd: null,
+    });
+    for (const args of [
+      { duration: 2 },
+      { project_dir: other },
+      { image: '../ref.png' },
+      { params: { seed: 22 } },
+      { model: 'unknown' },
+      { image: 'missing.png' },
+      { n: 1 },
+    ]) {
+      const result = await check('media_generate_video', { prompt, ...args });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent?.submitted).toBe(false);
+    }
+    expect((await check('media_cancel_task', {})).isError).toBe(true);
+    expect((await check('media_validate_request', {})).isError).toBe(true);
+    vi.stubEnv('LOCAL_TEST_KEY', undefined);
+    expect((await check('media_generate_image', { prompt })).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect(await readdir(root)).toEqual(['ref.png']);
+    await expect(readFile(taskPath(config))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it('filters project assets by inclusive UTC dates before pagination, independent of modification time', async () => {
+    const { root, call, png, calls } = await fixture();
+    const output = join(root, 'art_source', 'images');
+    await mkdir(output, { recursive: true });
+    for (const timestamp of ['20240228235959', '20240229000000', '20240229235959', '20240301000000']) {
+      await writeFile(join(output, `${timestamp}-12345678-abc-1.png`), png);
+    }
+    const list = (args: Record<string, unknown>) => call('media_list_assets', args);
+    const leap = { date_from: '2024-02-29', date_to: '2024-02-29', kind: 'image', limit: 1 };
+    expect((await list(leap)).structuredContent).toMatchObject({
+      total: 2,
+      next_offset: 1,
+      items: [{ name: '20240229235959-12345678-abc-1.png' }],
+    });
+    expect((await list({ ...leap, offset: 1 })).structuredContent).toMatchObject({
+      total: 2,
+      next_offset: null,
+      items: [{ name: '20240229000000-12345678-abc-1.png' }],
+    });
+    expect((await list({ date_from: '2024-03-01' })).structuredContent?.total).toBe(1);
+    expect((await list({ date_to: '2024-02-29', query: '235959' })).structuredContent?.total).toBe(2);
+    expect((await list({ date_from: '2023-02-29' })).structuredContent?.error_field).toBe('date_from');
+    expect(
+      (await list({ date_from: '2025-01-01', date_to: '2024-01-01' })).structuredContent?.error_field,
+    ).toBe('date_to');
+    expect(calls).toHaveLength(0);
+  });
+  it('lists published assets only, pages results, and checks project and file on every use', async () => {
+    const { root, other, config, ctx, call, generate, push, standard, png, calls, api, cfg, save } =
+      await fixture();
+    Object.assign(cfg.profiles.studio.images, {
+      from_image: { path: 'variations', transport: 'multipart' },
+    });
+    Object.assign(cfg, { output: 'out/pics', outputs: { video: 'out/pics', audio: 'out/pics' } });
+    await save();
+    const dir = join(root, 'out/pics');
+    await mkdir(dir, { recursive: true });
+    const name = '20250101200000-12345678-abc-1.wav';
+    await writeFile(join(dir, name), wav());
+    await writeFile(join(dir, 'private.png'), png);
+    await mkdir(join(dir, '20250101200000-12345678-abc-2.png'));
+    push(standard, standard);
+    const result = await generate();
+    const [item] = (result.structuredContent?.media ?? []) as {
+      asset_id: string;
+      relative_path: string;
+      path: string;
+    }[];
+    if (!item) throw Error('no generated image');
+    expect(item.relative_path).toMatch(/^out\/pics\//);
+    const page = await call('media_list_assets', { limit: 1 });
+    expect(page.structuredContent).toMatchObject({
+      total: 2,
+      next_offset: 1,
+      items: [{ kind: 'image', asset_id: item.asset_id, relative_path: item.relative_path }],
+    });
+    expect(JSON.stringify(page)).not.toContain('private.png');
+    const next = await call('media_list_assets', { offset: 1 });
+    expect(next.structuredContent).toMatchObject({ next_offset: null, items: [{ kind: 'audio', name }] });
+    const audio = ((next.structuredContent?.items ?? []) as { asset_id: string }[])[0];
+    expect((await call('media_get_asset', { asset_id: audio?.asset_id })).structuredContent).toMatchObject({
+      mime: 'audio/wav',
+      duration_seconds: 0.05,
+    });
+    expect((await generate({ image: audio?.asset_id })).isError).toBe(true);
+    expect(
+      (await call('media_list_assets', { kind: 'audio', query: '20250101' })).structuredContent?.total,
+    ).toBe(1);
+    expect((await call('media_list_assets', { limit: 101 })).isError).toBe(true);
+    const ref = { asset_id: item.asset_id };
+    const details = await call('media_get_asset', ref);
+    expect(details.structuredContent).toMatchObject({
+      mime: 'image/png',
+      width: 9,
+      height: 8,
+      bytes: png.length,
+    });
+    expect(details.content).toHaveLength(1);
+    const preview = await call('media_get_asset', { ...ref, preview: true });
+    expect(preview.content[1]).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
+    expect(preview.structuredContent).not.toHaveProperty('preview');
+    const foreign = { ...ctx, roots: [pathToFileURL(other).href], config };
+    await mkdir(join(other, 'out/pics'), { recursive: true });
+    await writeFile(join(other, item.relative_path), png);
+    expect((await api.call('media_get_asset', ref, foreign)).isError).toBe(true);
+    expect((await call('media_get_asset', { asset_id: 'asset:image:123:../private.png' })).isError).toBe(
+      true,
+    );
+    const args = { prompt: 'remix', images: [ref.asset_id] };
+    expect(
+      (await call('media_validate_request', { tool: 'media_generate_image', arguments: args }))
+        .structuredContent,
+    ).toMatchObject({ capability: 'image_to_image', input_images: 1 });
+    expect((await generate(args)).isError).toBe(false);
+    expect(calls[1]?.body.includes(png)).toBe(true);
+    await unlink(item.path);
+    expect((await call('media_get_asset', ref)).isError).toBe(true);
+    expect((await generate(args)).isError).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
   it('hides history immediately when disabled and never creates a project database for reads', async () => {
     const { generate, call, save, cfg, push, standard } = await fixture();
     push(standard);
@@ -383,19 +745,188 @@ describe('image-to-image generation', () => {
     });
   });
 });
+describe('local duplicate protection', () => {
+  it('sends a scoped idempotency key only on explicitly enabled submissions with request_id', async () => {
+    const { generate, calls, call, push, cfg, save, standard, other, config } = await fixture();
+    const request_id = 'PRIVATE_REQUEST_0002';
+    const header = 'Idempotency-Key';
+    Object.assign(cfg.profiles.queue.images.generate, { idempotency_header: header });
+    await save();
+    const args = { profile: 'queue', request_id, wait: false };
+    push({ id: 'job01' }, { status: 'completed', ...standard }, standard, { id: 'job02' }, { id: 'job03' });
+    const first = await generate(args);
+    expect(first.isError).toBe(false);
+    const task_id = first.structuredContent?.task_id;
+    expect((await call('media_get_task', { task_id })).isError).toBe(false);
+    expect((await generate({ request_id: 'no-header' })).isError).toBe(false);
+    expect((await generate({ profile: 'queue', wait: false })).isError).toBe(false);
+    expect(
+      (
+        await new Gateway().call(
+          'media_generate_image',
+          { ...args, prompt: 'same id' },
+          { config, roots: [pathToFileURL(other).href] },
+        )
+      ).isError,
+    ).toBe(false);
+    expect(calls).toHaveLength(5);
+    const keys = calls.map((c) => c.headers['idempotency-key']);
+    expect(keys).toEqual([
+      expect.stringMatching(/^[0-9a-f]{64}$/),
+      undefined,
+      undefined,
+      undefined,
+      expect.any(String),
+    ]);
+    expect(keys[0]).not.toBe(keys[4]);
+    expect(JSON.stringify([first, calls.map((c) => c.headers)])).not.toContain(request_id);
+    expect(JSON.stringify(first)).not.toContain(keys[0]);
+    Object.assign(cfg.profiles.queue.auth, { header: 'idempotency-key' });
+    await save();
+    expect((await generate(args)).isError).toBe(true);
+    Object.assign(cfg.profiles.queue.images.generate, { idempotency_header: 'Authorization' });
+    await save();
+    expect((await generate({ request_id: 'bad-header' })).isError).toBe(true);
+    expect(calls).toHaveLength(5);
+  });
+  it('reports actionable fields without echoing arbitrary argument keys or values', async () => {
+    const { call, calls } = await fixture();
+    for (const [args, field] of [
+      [{ n: 9 }, 'n'],
+      [{ request_id: 'short' }, 'request_id'],
+      [{ images: ['a', false] }, 'images[1]'],
+      [{ image: 'a', images: ['b'] }, 'images'],
+      [{ size: 'bad' }, 'size'],
+      [{ params: { PRIVATE_NAME: 'PRIVATE_VALUE' } }, 'params'],
+      [{ prompt: '  ' }, 'prompt'],
+      [{ PRIVATE_FIELD: 'PRIVATE_VALUE' }, undefined],
+    ] as const) {
+      const input = { prompt: 'PRIVATE_EXAMPLE', ...args };
+      const direct = await call('media_generate_image', input);
+      const checked = await call('media_validate_request', {
+        tool: 'media_generate_image',
+        arguments: input,
+      });
+      expect(direct.isError).toBe(true);
+      expect(checked.isError).toBe(true);
+      expect(direct.structuredContent?.error_field).toBe(field);
+      expect(checked.structuredContent?.error_field).toBe(field ? `arguments.${field}` : 'arguments');
+      expect(JSON.stringify([direct, checked])).not.toContain('PRIVATE_');
+    }
+    expect(calls).toHaveLength(0);
+  });
+  it('claims once across gateways and restarts, blocks conflicts, and keeps inputs out of SQLite', async () => {
+    const { ctx, config, other, call, generate, push, standard, calls, cfg, save } = await fixture();
+    const request_id = 'PRIVATE_REQUEST_0001';
+    const args = { prompt: 'PRIVATE_PROMPT', request_id };
+    cfg.history_days = 0;
+    await save();
+    push(standard, standard, standard);
+    const check = await call('media_validate_request', { tool: 'media_generate_image', arguments: args });
+    expect(check.isError).toBe(false);
+    const results = await Promise.all([
+      generate(args),
+      new Gateway().call('media_generate_image', args, ctx),
+    ]);
+    expect(results.filter((r) => r.structuredContent?.submitted)).toHaveLength(1);
+    expect(results.find((r) => r.isError)?.structuredContent).toMatchObject({
+      error_code: 'duplicate_request',
+      submitted: false,
+    });
+    const repeat = await new Gateway().call('media_generate_image', { ...args, preview: false }, ctx);
+    expect(repeat.structuredContent).toMatchObject({
+      error_code: 'duplicate_request',
+      original_submission_status: 'completed',
+      submitted: false,
+    });
+    expect((await generate({ ...args, prompt: 'another' })).structuredContent?.error_code).toBe(
+      'request_id_conflict',
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body.toString()).not.toContain(request_id);
+    expect((await readFile(taskPath(config))).toString()).not.toMatch(/PRIVATE_/);
+    const second = await new Gateway().call('media_generate_image', args, {
+      config,
+      roots: [pathToFileURL(other).href],
+    });
+    expect(second.isError).toBe(false);
+    expect((await generate({ ...args, request_id: 'other_request_id' })).isError).toBe(false);
+    expect(calls).toHaveLength(3);
+  });
+  it('does not reserve on local validation errors and detects changed multipart content', async () => {
+    const { root, call, push, standard, png, calls } = await fixture();
+    const args = { prompt: 'edit', request_id: 'edit-fixed', images: ['photo.png'] };
+    const submit = () => call('media_edit_image', args);
+    expect((await submit()).structuredContent?.error_code).toBe('local_check_failed');
+    await writeFile(join(root, 'photo.png'), png);
+    push(standard);
+    expect((await submit()).isError).toBe(false);
+    expect((await submit()).structuredContent?.error_code).toBe('duplicate_request');
+    await writeFile(join(root, 'photo.png'), await makePng(22));
+    expect((await submit()).structuredContent?.error_code).toBe('request_id_conflict');
+    expect(calls).toHaveLength(1);
+  });
+  it('blocks uncertain repeats after a lost response and fails closed without storage', async () => {
+    const { generate, calls, responses, config } = await fixture();
+    const args = { request_id: 'interrupted-1' };
+    responses.push((res) => res.destroy());
+    expect((await generate(args)).structuredContent).toMatchObject({
+      submitted: true,
+      error_code: 'submission_uncertain',
+    });
+    expect((await generate(args)).structuredContent).toMatchObject({
+      submitted: false,
+      error_code: 'duplicate_request',
+      original_submission_status: 'unconfirmed',
+    });
+    await unlink(taskPath(config));
+    await mkdir(taskPath(config));
+    expect((await generate({ request_id: 'storage-missing' })).structuredContent).toMatchObject({
+      submitted: false,
+      error_code: 'local_check_failed',
+    });
+    expect(calls).toHaveLength(1);
+  });
+});
 describe('submission and delivery', () => {
+  it('chains generated project paths through image variation and animation without conversion', async () => {
+    const { root, call, generate, cfg, save, push, standard, calls, png } = await fixture();
+    Object.assign(cfg.profiles.studio.images, {
+      from_image: { path: 'variations', transport: 'multipart' },
+    });
+    await save();
+    push(standard, standard, { id: 'animate-result' });
+    const pathOf = (result: Awaited<ReturnType<typeof generate>>) => {
+      expect(result.isError).toBe(false);
+      const [item] = (result.structuredContent?.media ?? []) as { path: string; relative_path: string }[];
+      expect(item?.relative_path).toMatch(/^art_source\/images\/[^/]+\.png$/);
+      expect(item?.path).toBe(join(root, item?.relative_path ?? ''));
+      expect(result.structuredContent?.files).toEqual([item?.path]);
+      return item?.relative_path;
+    };
+    const original = pathOf(await generate());
+    const variation = pathOf(await generate({ image: original }));
+    expect(variation).not.toBe(original);
+    const video = await call('media_generate_video', { prompt: 'animate', image: variation });
+    expect(video.structuredContent?.status).toBe('pending');
+    expect(calls.map((c) => c.path)).toEqual(['/v1/images', '/v1/variations', '/v1/animate']);
+    expect(calls.slice(1).every((c) => c.body.includes(png))).toBe(true);
+  });
   it('delivers out-of-order downloads with a bounded pool, then recovers all missing positions once', async () => {
     const { ctx, push, inline, png, call, calls, root } = await fixture();
     const urls = ['a', 'b', 'c'].map((k) => ({ url: `https://files.invalid/${k}` }));
     const active = new Set<string>();
     let peak = 0;
+    // Hold /a until the other worker has closed /b and /c, regardless of disk speed.
+    const othersClosed = Promise.withResolvers<void>();
+    const closed: string[] = [];
     let recovering = false;
     const network: Network = {
       resolve: async () => ['1.1.1.1'],
       request: async (url) => {
         active.add(url.pathname);
         peak = Math.max(peak, active.size);
-        await new Promise((r) => setTimeout(r, url.pathname === '/a' ? 30 : 5));
+        if (url.pathname === '/a') await othersClosed.promise;
         return {
           status: recovering || url.pathname === '/a' ? 200 : 403,
           headers: {},
@@ -404,6 +935,8 @@ describe('submission and delivery', () => {
           })(),
           close: () => {
             active.delete(url.pathname);
+            closed.push(url.pathname);
+            if (closed.includes('/b') && closed.includes('/c')) othersClosed.resolve();
           },
         };
       },
@@ -412,6 +945,7 @@ describe('submission and delivery', () => {
     const api = new Gateway({ network });
     const result = await api.call('media_generate_image', { prompt: 'batch', n: 4 }, ctx);
     expect(peak).toBe(2);
+    expect(closed).toEqual(['/b', '/c', '/a']);
     expect(result.structuredContent?.files).toEqual([
       expect.stringMatching(/-1.png$/),
       expect.stringMatching(/-2.png$/),
@@ -420,7 +954,11 @@ describe('submission and delivery', () => {
     expect(receipts).toHaveLength(2);
     recovering = true;
     for (const [i, receipt] of receipts.entries()) {
-      expect((await api.call('media_recover', { receipt }, ctx)).isError).toBe(false);
+      const recovered = await api.call('media_recover', { receipt }, ctx);
+      expect(recovered.isError).toBe(false);
+      expect(recovered.structuredContent?.media).toMatchObject([
+        { relative_path: expect.stringMatching(/^art_source\/images\/[^/]+\.png$/) },
+      ]);
       expect((await call('media_history')).structuredContent).toMatchObject({
         total: 1,
         items: [{ saved: i + 3, status: i ? 'completed' : 'partial' }],
@@ -520,11 +1058,1039 @@ describe('submission and delivery', () => {
     const done = await call('media_get_task', { task_id: music.structuredContent?.task_id });
     expect(done.isError).toBe(false);
     for (const response of [speech, effects, done])
+      expect(response.structuredContent?.media).toMatchObject([{ duration_seconds: 0.05 }]);
+    for (const response of [speech, effects, done])
       expect(response.structuredContent?.files).toEqual([expect.stringMatching(/audio[\\/].+\.wav$/)]);
   });
 });
 
+describe('ordered workflows', () => {
+  it('recovers only the current job after restart and stops before a new upload or charge', async () => {
+    const { cfg, save, config, calls, call, ctx, push, standard, png } = await fixture();
+    cfg.profiles.studio.auth = { ...cfg.profiles.studio.auth, key_env: 'NEXT_STEP_KEY' };
+    vi.stubEnv('NEXT_STEP_KEY', key);
+    Object.assign(cfg.profiles.studio.images.edit, { cost_usd: 0.02 });
+    await save();
+    const args = {
+      workflow_id: 'recover-only',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'first', profile: 'queue' } },
+        { tool: 'media_edit_image', image_from: 1, arguments: { prompt: 'next', profile: 'studio' } },
+      ],
+    };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 3, 1));
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    const recover = () => new Gateway().call('media_run_workflow', { ...run, recover_only: true }, ctx);
+    expect((await recover()).structuredContent).toMatchObject({
+      status: 'paused',
+      next_step: 1,
+      submitted: false,
+      steps: [],
+    });
+    expect(await readFile(taskPath(config)).catch(() => null)).toBeNull();
+    expect(calls).toHaveLength(0);
+    const approved = { ...run, allow_cross_profile: true };
+    push(
+      { id: 'job' },
+      { status: 'running', progress: 32 },
+      { status: 'completed', ...standard },
+      standard,
+    );
+    const first = await call('media_run_workflow', approved);
+    const task_id = first.structuredContent?.task_id;
+    expect(first.structuredContent?.status).toBe('pending');
+    vi.stubEnv('NEXT_STEP_KEY', undefined);
+    const again = await call('media_plan_workflow', args);
+    expect(again.structuredContent).toMatchObject({
+      plan_id: run.plan_id,
+      resume_status: 'pending',
+      task_id,
+      remaining_steps: 1,
+      remaining_estimated_usd: 0.02,
+      blocked_step: 2,
+      submitted: false,
+    });
+    expect((await recover()).structuredContent).toMatchObject({ status: 'pending', poll_after_seconds: 1 });
+    expect(calls).toHaveLength(1);
+    clock.mockReturnValue(Date.UTC(2026, 3, 1) + 1000);
+    expect((await recover()).structuredContent).toMatchObject({
+      status: 'pending',
+      progress: 32,
+      submitted: false,
+    });
+    expect((await call('media_plan_workflow', args)).structuredContent).toMatchObject({
+      task_id,
+      progress: 32,
+      poll_after_seconds: 1,
+    });
+    clock.mockReturnValue(Date.UTC(2026, 3, 1) + 2000);
+    for (let i = 0; i < 2; i++) {
+      const result = await recover();
+      expect(result.isError).toBe(false);
+      expect(result.structuredContent).toMatchObject({
+        status: 'paused',
+        submitted: false,
+        next_step: 2,
+        next_action: 'review_remaining_steps',
+        steps: [{ status: 'completed' }],
+        remaining_steps: 1,
+        remaining_estimated_usd: 0.02,
+      });
+      expect(result.structuredContent?.task_id).toBeUndefined();
+      expect(result.structuredContent?.progress).toBeUndefined();
+    }
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
+    vi.stubEnv('NEXT_STEP_KEY', key);
+    expect((await call('media_run_workflow', run)).isError).toBe(true);
+    expect((await call('media_run_workflow', approved)).structuredContent).toMatchObject({
+      status: 'completed',
+      remaining_steps: 0,
+      remaining_estimated_usd: 0,
+    });
+    expect(calls[3]?.body.includes(png)).toBe(true);
+    vi.stubEnv('NEXT_STEP_KEY', undefined);
+    expect((await call('media_plan_workflow', args)).structuredContent?.resume_status).toBe('completed');
+    expect((await recover()).structuredContent).toMatchObject({ status: 'completed', submitted: false });
+    expect(calls).toHaveLength(4);
+  });
+  it('keeps the original plan accessible when another client exhausts the budget', async () => {
+    const { call, cfg, save, calls, push, standard, generate } = await fixture();
+    Object.assign(cfg, { budget: { daily_usd: 0.04 } });
+    Object.assign(cfg.profiles.queue.images.generate, { cost_usd: 0.01 });
+    await save();
+    const args = {
+      workflow_id: 'retrieve-flow',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'first', profile: 'queue' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'next' } },
+      ],
+    };
+    const now = Date.UTC(2026, 1, 10, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push({ id: 'existing' }, standard, { status: 'completed', ...standard }, standard);
+    const queued = await call('media_run_workflow', run);
+    expect(queued.structuredContent?.status).toBe('pending');
+    expect((await generate()).isError).toBe(false);
+    clock.mockReturnValue(now + 2000);
+    const replanned = await call('media_plan_workflow', args);
+    expect(replanned.isError).toBe(false);
+    expect(replanned.structuredContent).toMatchObject({
+      plan_id: run.plan_id,
+      resume_status: 'pending',
+      blocked_step: 2,
+      task_id: queued.structuredContent?.task_id,
+      error_code: 'budget_exceeded',
+      remaining_estimated_usd: 0.03,
+      estimated_usd: 0.04,
+      submitted: false,
+    });
+    const result = await call('media_run_workflow', { ...run, recover_only: true });
+    expect(result.structuredContent).toMatchObject({
+      status: 'paused',
+      submitted: false,
+      budget: { daily_used_usd: 0.04 },
+      steps: [{ status: 'completed' }],
+    });
+    expect((await call('media_plan_workflow', args)).structuredContent).toMatchObject({
+      plan_id: run.plan_id,
+      completed_steps: 1,
+      blocked_step: 2,
+      error_code: 'budget_exceeded',
+    });
+    expect((await call('media_run_workflow', run)).isError).toBe(true);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
+    clock.mockReturnValue(now + 86400000);
+    expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('completed');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET', 'POST']);
+  });
+  it('plans offline, guards transfers and passes only prior image outputs without replay on restart', async () => {
+    const { cfg, save, calls, call, ctx, push, standard, png } = await fixture();
+    Object.assign(cfg.profiles.queue.images, {
+      from_image: { path: 'edit', transport: 'multipart', cost_usd: 0.02 },
+    });
+    await save();
+    const args = {
+      workflow_id: 'test-flow-0001',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'PRIVATE_PROMPT' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'edit', profile: 'queue' }, image_from: 1 },
+      ],
+    };
+    const plan = await call('media_plan_workflow', args);
+    expect(plan.structuredContent).toMatchObject({
+      estimated_usd: 0.05,
+      cross_profile_steps: [2],
+      submitted: false,
+    });
+    expect(JSON.stringify(plan)).not.toContain('PRIVATE_PROMPT');
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    expect((await call('media_run_workflow', run)).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    push(standard, standard);
+    const approved = { ...run, allow_cross_profile: true };
+    const done = await call('media_run_workflow', approved);
+    expect(done.structuredContent).toMatchObject({
+      status: 'completed',
+      steps: [{ status: 'completed' }, { status: 'completed' }],
+    });
+    expect(calls[1]?.body.includes(png)).toBe(true);
+    expect((await new Gateway().call('media_run_workflow', approved, ctx)).structuredContent).toMatchObject(
+      { status: 'completed', submitted: false },
+    );
+    expect(calls).toHaveLength(2);
+  });
+  it('recovers a queued workflow via GET only before submitting remaining steps', async () => {
+    const { cfg, save, calls, call, push, standard, root, config } = await fixture();
+    Object.assign(cfg.profiles.queue.images.generate, { cost_usd: 0.01 });
+    await save();
+    const args = {
+      workflow_id: 'flow-poll-0001',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'first', profile: 'queue' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'second' } },
+      ],
+    };
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push({ id: 'existing' }, { status: 'completed', ...standard }, standard);
+    const pending = await call('media_run_workflow', run);
+    expect(pending.structuredContent).toMatchObject({ status: 'pending' });
+    const task_id = pending.structuredContent?.task_id;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    const { runWorker } = await import('../src/tasks/worker.js');
+    expect(await runWorker(root, config, new AbortController().signal, true)).toEqual({
+      completed: 0,
+      pending: 0,
+      failed: 0,
+    });
+    expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+      items: [{ task_id, resume_with: 'media_run_workflow' }],
+    });
+    expect((await call('media_get_task', { task_id })).isError).toBe(true);
+    run.steps[0] = { tool: 'media_generate_image', arguments: { profile: 'queue', prompt: 'first' } };
+    expect((await call('media_run_workflow', run)).structuredContent).toMatchObject({
+      status: 'completed',
+    });
+    clock.mockRestore();
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'POST']);
+  });
+  it('passes the generated image to video and handles audio, music and speech step schemas', async () => {
+    const { call, calls, push, standard, png, binary } = await fixture();
+    const args = {
+      workflow_id: 'movie-flow',
+      steps: [
+        { tool: 'media_generate_speech', arguments: { text: 'hello', profile: 'sound' } },
+        { tool: 'media_generate_audio', arguments: { prompt: 'rain', profile: 'sound' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'first' } },
+        { tool: 'media_generate_video', arguments: { prompt: 'animate', profile: 'film' }, image_from: 3 },
+        { tool: 'media_generate_music', arguments: { prompt: 'original', profile: 'sound' } },
+      ],
+    };
+    const plan = await call('media_plan_workflow', args);
+    expect(plan.structuredContent).toMatchObject({ status: 'planned', cross_profile_steps: [4] });
+    binary('audio/wav', wav());
+    binary('audio/wav', wav());
+    push(standard, { id: 'movie' });
+    const run = await call('media_run_workflow', {
+      ...args,
+      plan_id: plan.structuredContent?.plan_id,
+      allow_cross_profile: true,
+    });
+    expect(run.structuredContent).toMatchObject({ status: 'pending' });
+    expect(calls.map((c) => c.path)).toEqual(['/v1/tts', '/v1/sound', '/v1/images', '/v1/animate']);
+    expect(calls[3]?.body.includes(png)).toBe(true);
+  });
+  it('checks an earlier image again after pausing before a later transfer', async () => {
+    const { call, calls, root, push, standard, png } = await fixture();
+    const args = {
+      workflow_id: 'check-file',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'original' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'waiting', profile: 'queue' } },
+        { tool: 'media_edit_image', arguments: { prompt: 'edit', profile: 'studio' }, image_from: 1 },
+      ],
+    };
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push(standard, { id: 'job' }, { status: 'completed', ...standard }, standard);
+    const pending = await call('media_run_workflow', run);
+    expect(pending.structuredContent?.status).toBe('pending');
+    const [first] = (pending.structuredContent?.steps ?? []) as { relative_path: string }[];
+    if (!first) throw Error('Missing first step');
+    const path = join(root, first.relative_path);
+    await writeFile(path, await makePng(15));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      const failed = await call('media_run_workflow', run);
+      expect(failed.structuredContent).toMatchObject({ status: 'failed', failed_step: 3 });
+      expect(JSON.stringify(failed)).toContain('Previous image changed');
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
+      await writeFile(path, png);
+      expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('completed');
+      expect(calls).toHaveLength(4);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('allows one concurrent run, isolates plans by project and recovers a receipt after a checkpoint interruption', async () => {
+    const { call, config, other, ctx, calls, push, standard } = await fixture();
+    const args = {
+      workflow_id: 'concurrent-flow',
+      steps: [{ tool: 'media_generate_image', arguments: { prompt: 'x', profile: 'queue' } }],
+    };
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    const client = new Gateway();
+    expect(
+      (await client.call('media_run_workflow', run, { ...ctx, roots: [pathToFileURL(other).href] }))
+        .isError,
+    ).toBe(true);
+    push({ id: 'existing' }, { status: 'completed', ...standard });
+    const results = await Promise.all([
+      call('media_run_workflow', run),
+      client.call('media_run_workflow', run, ctx),
+    ]);
+    expect(results.some((r) => r.structuredContent?.status === 'pending')).toBe(true);
+    expect(calls).toHaveLength(1);
+    const store = new TaskStore(config);
+    try {
+      store.db.prepare('UPDATE flows SET checkpoint=?').run(JSON.stringify({ steps: [], uncertain: true }));
+    } finally {
+      store.close();
+    }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('completed');
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('permits explicit cancellation and stops the workflow without resubmitting', async () => {
+    const { call, calls, push } = await fixture();
+    const args = {
+      workflow_id: 'cancel-flow',
+      steps: [{ tool: 'media_generate_image', arguments: { prompt: 'x', profile: 'queue' } }],
+    };
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push({ id: 'existing' }, { status: 'cancelled' });
+    const queued = await call('media_run_workflow', run);
+    const task_id = queued.structuredContent?.task_id;
+    expect((await call('media_recover', { receipt: task_id })).isError).toBe(true);
+    expect((await call('media_cancel_task', { task_id })).isError).toBe(false);
+    expect((await call('media_run_workflow', run)).structuredContent).toMatchObject({
+      status: 'failed',
+      next_action: 'check_provider_history',
+    });
+    expect(calls.map((c) => c.path)).toEqual(['/v1/queue', '/v1/jobs/existing/cancel']);
+  });
+  it('recovers a paid result after another client uses the remaining budget and waits for a new UTC day', async () => {
+    const { call, cfg, save, calls, push, standard, generate } = await fixture();
+    Object.assign(cfg, { budget: { daily_usd: 0.04 } });
+    Object.assign(cfg.profiles.queue.images.generate, { cost_usd: 0.01 });
+    await save();
+    const args = {
+      workflow_id: 'budget-flow',
+      steps: [
+        { tool: 'media_generate_image', arguments: { prompt: 'first', profile: 'queue' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'next' } },
+      ],
+    };
+    const now = Date.UTC(2026, 1, 10, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const plan = await call('media_plan_workflow', args);
+      const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+      push({ id: 'existing' }, standard, { status: 'completed', ...standard }, standard);
+      expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('pending');
+      expect((await generate()).isError).toBe(false);
+      clock.mockReturnValue(now + 2000);
+      const blocked = await call('media_run_workflow', run);
+      expect(blocked.structuredContent).toMatchObject({
+        status: 'failed',
+        error_code: 'budget_exceeded',
+        failed_step: 2,
+        steps: [{ status: 'completed' }],
+      });
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
+      clock.mockReturnValue(now + 86400000);
+      const done = await call('media_run_workflow', run);
+      expect(done.structuredContent).toMatchObject({
+        status: 'completed',
+        budget: { daily_used_usd: 0.03, monthly_used_usd: 0.07 },
+      });
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET', 'POST']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('retrieves an outstanding result but checks the full remaining budget before the next POST', async () => {
+    const { call, cfg, save, calls, push, standard, generate } = await fixture();
+    Object.assign(cfg, { budget: { daily_usd: 0.07 } });
+    Object.assign(cfg.profiles.queue.images.generate, { cost_usd: 0.01 });
+    await save();
+    const args = {
+      workflow_id: 'three-step-budget',
+      steps: [
+        { tool: 'media_generate_image', arguments: { profile: 'queue', prompt: 'queued' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'second' } },
+        { tool: 'media_generate_image', arguments: { prompt: 'third' } },
+      ],
+    };
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push({ id: 'queued' }, standard, { status: 'completed', ...standard }, standard, standard);
+    expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('pending');
+    expect((await generate()).isError).toBe(false);
+    clock.mockReturnValue(now + 1000);
+    expect((await call('media_plan_workflow', args)).structuredContent).toMatchObject({
+      blocked_step: 3,
+      remaining_steps: 2,
+      remaining_estimated_usd: 0.06,
+    });
+    const blocked = await call('media_run_workflow', run);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
+    expect(blocked.structuredContent).toMatchObject({
+      status: 'failed',
+      submitted: false,
+      steps: [{ status: 'completed' }],
+      failed_step: 3,
+      remaining_steps: 2,
+      remaining_estimated_usd: 0.06,
+      error_code: 'budget_exceeded',
+      next_action: 'check_budget',
+      budget: { daily_used_usd: 0.04 },
+    });
+    clock.mockReturnValue(now + 86400000);
+    expect((await call('media_run_workflow', run)).structuredContent).toMatchObject({
+      status: 'completed',
+      budget: { daily_used_usd: 0.06 },
+    });
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET', 'POST', 'POST']);
+  });
+  it('rechecks remaining costs atomically if another client spends during a synchronous step', async () => {
+    const { call, ctx, cfg, save, responses, calls, push, standard } = await fixture();
+    Object.assign(cfg, { budget: { daily_usd: 0.09, per_request_usd: 0.03 } });
+    await save();
+    const args = {
+      workflow_id: 'concurrent-budget',
+      steps: ['one', 'two', 'three'].map((prompt) => ({
+        tool: 'media_generate_image',
+        arguments: { prompt },
+      })),
+    };
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    const gate = Promise.withResolvers<ServerResponse>();
+    responses.push((res) => gate.resolve(res));
+    push(standard, standard, standard);
+    const active = call('media_run_workflow', run);
+    const first = await Promise.race([
+      gate.promise,
+      active.then(() => {
+        throw Error('First step failed before reaching the mock');
+      }),
+    ]);
+    try {
+      const other = await new Gateway().call('media_generate_image', { prompt: 'separate' }, ctx);
+      expect(other.isError).toBe(false);
+    } finally {
+      first.setHeader('Content-Type', 'application/json');
+      first.end(JSON.stringify(standard));
+      await active;
+    }
+    expect(calls).toHaveLength(2);
+    expect((await active).structuredContent).toMatchObject({
+      error_code: 'budget_exceeded',
+      submitted: true,
+      steps: [{ status: 'completed' }],
+      remaining_steps: 2,
+      budget: { daily_used_usd: 0.06 },
+    });
+    clock.mockReturnValue(now + 86400000);
+    expect((await call('media_run_workflow', run)).structuredContent).toMatchObject({
+      status: 'completed',
+      budget: { daily_used_usd: 0.06, monthly_used_usd: 0.12 },
+    });
+    expect(calls.map((c) => JSON.parse(String(c.body)).prompt)).toEqual([
+      'one',
+      'separate',
+      'two',
+      'three',
+    ]);
+  });
+  it('stops after terminal poll failure and never retries a paid step', async () => {
+    const { call, calls, push } = await fixture();
+    const args = {
+      workflow_id: 'failed-flow',
+      steps: [{ tool: 'media_generate_image', arguments: { profile: 'queue', prompt: 'x' } }],
+    };
+    const plan = await call('media_plan_workflow', args);
+    expect(plan.structuredContent).toMatchObject({ estimated_usd: null, unpriced_steps: 1 });
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    push({ id: 'job' }, { status: 'failed' });
+    expect((await call('media_run_workflow', run)).structuredContent?.status).toBe('pending');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      for (let i = 0; i < 2; i++) {
+        const result = await call('media_run_workflow', run);
+        expect(result.structuredContent).toMatchObject({
+          status: 'failed',
+          failed_step: 1,
+          next_action: 'check_provider_history',
+        });
+        expect(result.structuredContent?.task_id).toBeUndefined();
+      }
+      expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('rejects invalid, over-budget or stale plans before the first POST and blocks uncertain repeats', async () => {
+    const { cfg, save, calls, call, responses } = await fixture();
+    const step = { tool: 'media_generate_image', arguments: { prompt: 'ok' } };
+    const args = { workflow_id: 'flow-check-01', steps: [step, step] };
+    const plan = await call('media_plan_workflow', args);
+    const run = { ...args, plan_id: plan.structuredContent?.plan_id };
+    for (const invalid of [
+      { ...step, image_from: 2 },
+      { ...step, arguments: { prompt: 'x', project_dir: 'other' } },
+      { tool: 'media_cancel_task', arguments: {} },
+    ]) {
+      expect((await call('media_plan_workflow', { ...args, steps: [step, invalid] })).isError).toBe(true);
+    }
+    Object.assign(cfg, { budget: { daily_usd: 0.05 } });
+    await save();
+    expect((await call('media_plan_workflow', args)).isError).toBe(true);
+    Object.assign(cfg, { budget: { daily_usd: 0.1 } });
+    await save();
+    expect((await call('media_run_workflow', run)).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    const updated = {
+      ...args,
+      plan_id: (await call('media_plan_workflow', args)).structuredContent?.plan_id,
+    };
+    responses.push((res) => res.writeHead(524).end());
+    expect((await call('media_run_workflow', updated)).isError).toBe(true);
+    expect((await call('media_run_workflow', updated)).isError).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+});
 describe('long tasks', () => {
+  it('uses the packaged Mengma same-path preset for JSON and ordered multipart references', async () => {
+    const { cfg, config, root, call, generate, calls, push, standard, png } = await fixture();
+    const preset = JSON.parse(await readFile('examples/mengma.json', 'utf8'));
+    preset.profiles.mengma.base_url = cfg.profiles.studio.base_url;
+    preset.profiles.mengma.auth.key_env = 'LOCAL_TEST_KEY';
+    await writeFile(config, JSON.stringify(preset));
+    await writeFile(join(root, 'one.png'), png);
+    await writeFile(join(root, 'two.png'), await makePng(11));
+    push(standard, standard);
+    expect((await generate()).isError).toBe(false);
+    expect(
+      (await call('media_generate_image', { images: ['one.png', 'two.png'], prompt: 'mock' })).isError,
+    ).toBe(false);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/images/generations', '/v1/images/generations']);
+    expect(JSON.parse(String(calls[0]?.body))).toMatchObject({
+      model: 'gpt-image-2.6-flare',
+      response_format: 'url',
+    });
+    expect(calls[1]?.headers.authorization).toBe(`Bearer ${key}`);
+    expect(String(calls[1]?.body).match(/name="image\[\]"/g)).toHaveLength(2);
+  });
+
+  it('resumes only due receipts in the worker and never resubmits', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { generate, push, standard, config, root, calls, call } = await fixture();
+    push({ id: 'job' }, { status: 'completed', ...standard });
+    const task = await generate({ profile: 'queue', wait: false });
+    expect(task.isError).toBe(false);
+    const signal = new AbortController().signal;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now - 500);
+    expect(await runWorker(root, config, signal, true)).toEqual({ completed: 0, pending: 0, failed: 0 });
+    clock.mockReturnValue(now + 2000);
+    expect(await runWorker(root, config, signal, true)).toEqual({ completed: 1, pending: 0, failed: 0 });
+    expect((await call('media_list_tasks')).structuredContent?.total).toBe(0);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+  });
+  it('uses the configured worker slots and lets a fast job finish beside a slow one', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { cfg, save, generate, responses, push, standard, config, root, calls } = await fixture();
+    Object.assign(cfg, { max_concurrency: 2 });
+    await save();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    push({ id: 'a' }, { id: 'b' }, { id: 'c' });
+    for (let i = 0; i < 3; i++) await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 1000);
+    const held: ServerResponse[] = [];
+    const finish = (res: ServerResponse) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ status: 'completed', ...standard }));
+    };
+    responses.push(
+      (res) => held.push(res),
+      (res) => held.push(res),
+      finish,
+    );
+    const controller = new AbortController();
+    const running = runWorker(root, config, controller.signal, true);
+    try {
+      await vi.waitFor(() => expect(held).toHaveLength(2), { timeout: 2500 });
+      expect(calls).toHaveLength(5);
+      finish(held[1] as ServerResponse);
+      await vi.waitFor(() => expect(calls).toHaveLength(6), { timeout: 2500 });
+      finish(held[0] as ServerResponse);
+      expect(await running).toEqual({ completed: 3, pending: 0, failed: 0 });
+      expect(
+        calls
+          .slice(3)
+          .map((c) => c.path)
+          .sort(),
+      ).toEqual(['/v1/jobs/a', '/v1/jobs/b', '/v1/jobs/c']);
+    } finally {
+      controller.abort();
+      await running;
+    }
+  });
+  it('uses one slot for the earliest expiry first and isolates a failed poll from the next job', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { cfg, save, generate, push, responses, config, root, calls, standard, call } = await fixture();
+    Object.assign(cfg, { max_concurrency: 1 });
+    Object.assign(cfg.profiles.queue, { task_ttl: 60 });
+    await save();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    push({ id: 'old' }, { id: 'middle' }, { id: 'new' });
+    await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 54000);
+    const failed = await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 55000);
+    await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 58000);
+    responses.push(
+      (res) => {
+        clock.mockReturnValue(now + 61000);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'completed', ...standard }));
+      },
+      (res) => res.writeHead(403).end(),
+    );
+    push({ status: 'running', progress: 42 }, { status: 'completed', ...standard });
+    const once = () => runWorker(root, config, new AbortController().signal, true);
+    expect(await once()).toEqual({ completed: 1, failed: 1, pending: 1 });
+    expect(calls.slice(3).map((c) => c.path)).toEqual(['/v1/jobs/old', '/v1/jobs/middle', '/v1/jobs/new']);
+    expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+      items: [{ progress: 42 }, { task_id: failed.structuredContent?.task_id }],
+    });
+    expect(await once()).toEqual({ completed: 1, failed: 0, pending: 0 });
+    expect(calls.at(-1)?.path).toBe('/v1/jobs/middle');
+  });
+  it('respects a newer poll time saved by another client while waiting for a worker slot', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { cfg, save, generate, push, responses, config, root, calls, standard, call } = await fixture();
+    Object.assign(cfg, { max_concurrency: 1 });
+    await save();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    push({ id: 'first' }, { id: 'second' });
+    await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 1000);
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    clock.mockReturnValue(now + 2000);
+    const gate = Promise.withResolvers<ServerResponse>();
+    responses.push((res) => gate.resolve(res));
+    push({ status: 'running', progress: 42 }, { status: 'completed', ...standard });
+    const once = () => runWorker(root, config, new AbortController().signal, true);
+    const active = once();
+    const first = await Promise.race([
+      gate.promise,
+      active.then(() => {
+        throw Error('Worker stopped before reaching the mock');
+      }),
+    ]);
+    try {
+      expect((await call('media_get_task', { task_id })).structuredContent?.progress).toBe(42);
+    } finally {
+      first.setHeader('Content-Type', 'application/json');
+      first.end(JSON.stringify({ status: 'completed', ...standard }));
+      await active;
+    }
+    expect(calls.map((c) => c.path)).toEqual([
+      '/v1/queue',
+      '/v1/queue',
+      '/v1/jobs/first',
+      '/v1/jobs/second',
+    ]);
+    expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+      items: [{ task_id, next_poll_at: now + 3000, progress: 42 }],
+    });
+    clock.mockReturnValue(now + 3000);
+    expect(await once()).toEqual({ completed: 1, failed: 0, pending: 0 });
+    expect(calls.at(-1)?.path).toBe('/v1/jobs/second');
+  });
+  it('discovers new jobs while another worker request is open and releases it on shutdown', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { generate, responses, push, config, root, calls, call } = await fixture();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    push({ id: 'slow' });
+    const slow = await generate({ profile: 'queue', wait: false });
+    const task_id = slow.structuredContent?.task_id;
+    clock.mockReturnValue(now + 1000);
+    const controller = new AbortController();
+    responses.push(() => {});
+    const running = runWorker(root, config, controller.signal);
+    try {
+      await vi.waitFor(() => expect(calls).toHaveLength(2), { timeout: 2500 });
+      push({ id: 'new' }, { status: 'running', progress: 42 });
+      await generate({ profile: 'queue', wait: false });
+      clock.mockReturnValue(now + 2000);
+      await vi.waitFor(
+        async () => {
+          expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+            items: [
+              { progress: 42, status: 'pending' },
+              { task_id, status: 'in_use' },
+            ],
+          });
+        },
+        { timeout: 3500 },
+      );
+    } finally {
+      controller.abort();
+      await running;
+    }
+    expect(await running).toEqual({ completed: 0, pending: 1, failed: 0 });
+    expect((await call('media_list_tasks', { status: 'in_use' })).structuredContent?.total).toBe(0);
+    expect(calls.map((c) => c.path)).toEqual(['/v1/queue', '/v1/jobs/slow', '/v1/queue', '/v1/jobs/new']);
+  });
+  it('checks per-request and duration limits, and never counts unknown prices as zero', async () => {
+    const { cfg, save, call, generate, calls, push, standard } = await fixture();
+    Object.assign(cfg, { budget: { max_duration_seconds: 4, per_request_usd: 0.02 } });
+    await save();
+    expect((await call('media_generate_video', { prompt: 'test' })).structuredContent?.error_field).toBe(
+      'duration',
+    );
+    expect((await generate()).structuredContent?.error_code).toBe('budget_exceeded');
+    expect((await generate({ profile: 'queue' })).structuredContent?.error_code).toBe('price_unknown');
+    cfg.profiles.studio.images.generate.cost_usd = 0;
+    await save();
+    push(standard);
+    expect((await generate()).isError).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+  it('counts attempted POSTs across UTC day boundaries until the next month, preserving duplicate errors', async () => {
+    const { cfg, save, call, generate, push, standard, calls } = await fixture();
+    Object.assign(cfg, { budget: { monthly_usd: 0.03, daily_usd: 0.03 } });
+    await save();
+    push(standard, standard);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 30, 23, 59));
+    const args = { request_id: 'month-test-id' };
+    expect((await generate(args)).isError).toBe(false);
+    expect((await generate(args)).structuredContent?.error_code).toBe('duplicate_request');
+    now.mockReturnValue(Date.UTC(2026, 0, 31));
+    expect((await call('media_status')).structuredContent?.budget).toMatchObject({
+      daily_used_usd: 0,
+      monthly_used_usd: 0.03,
+    });
+    expect((await generate()).structuredContent?.error_code).toBe('budget_exceeded');
+    now.mockReturnValue(Date.UTC(2026, 1, 1));
+    expect((await generate()).isError).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('persists tags per project and filters before pagination without uploading', async () => {
+    const { call, calls, generate, push, standard, other, ctx, api } = await fixture();
+    const list = (args = {}) => call('media_list_assets', args);
+    expect((await list({ tag: '封面' })).structuredContent?.total).toBe(0);
+    push(standard, standard);
+    const id = async () =>
+      ((await generate()).structuredContent?.media as { asset_id: string }[] | undefined)?.[0]?.asset_id;
+    const asset_id = await id();
+    await id();
+    const set = (tags: string[]) => call('media_set_asset_tags', { asset_id, tags });
+    expect((await set(['封面', ' draft ', '封面'])).structuredContent).toMatchObject({
+      tags: ['封面', 'draft'],
+    });
+    expect(
+      (await new Gateway().call('media_get_asset', { asset_id }, ctx)).structuredContent?.tags,
+    ).toEqual(['封面', 'draft']);
+    expect((await list({ tag: '封面', kind: 'image', limit: 1 })).structuredContent).toMatchObject({
+      total: 1,
+      items: [{ asset_id, tags: ['封面', 'draft'] }],
+    });
+    expect((await list({ tag: '封' })).structuredContent?.total).toBe(0);
+    expect((await set(['bad\nkey'])).isError).toBe(true);
+    expect(
+      (
+        await api.call(
+          'media_set_asset_tags',
+          { asset_id, tags: [] },
+          { ...ctx, roots: [pathToFileURL(other).href] },
+        )
+      ).isError,
+    ).toBe(true);
+    expect((await set([])).isError).toBe(false);
+    expect((await list({ tag: '封面' })).structuredContent?.total).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+  it('lists scoped recoverable tasks offline and persists polling progress across clients', async () => {
+    const { cfg, save, generate, push, standard, calls, call, other, ctx } = await fixture();
+    cfg.history_days = 0;
+    await save();
+    const list = (args = {}) => call('media_list_tasks', args);
+    expect((await list()).structuredContent).toMatchObject({ total: 0, items: [], next_offset: null });
+    push(
+      { id: 'PRIVATE_JOB' },
+      { state: 'processing', status: 'processing', progress: 43 },
+      { status: 'completed', ...standard },
+    );
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    const first = (await list({ status: 'pending' })).structuredContent;
+    expect(first).toMatchObject({
+      total: 1,
+      items: [{ task_id, status: 'pending', kind: 'poll', next_poll_at: expect.any(Number) }],
+    });
+    expect(JSON.stringify(first)).not.toContain('PRIVATE');
+    expect((await list({ status: 'in_use' })).structuredContent?.total).toBe(0);
+    expect(
+      (await new Gateway().call('media_list_tasks', {}, { ...ctx, roots: [pathToFileURL(other).href] }))
+        .structuredContent?.total,
+    ).toBe(0);
+    expect(calls).toHaveLength(1);
+    await call('media_get_task', { task_id });
+    expect((await new Gateway().call('media_list_tasks', {}, ctx)).structuredContent).toMatchObject({
+      items: [{ task_id, progress: 43 }],
+    });
+    expect(calls).toHaveLength(2);
+    await call('media_get_task', { task_id });
+    expect((await list()).structuredContent?.total).toBe(0);
+  });
+  it('enforces shared budgets even with history disabled, preserves rejected request IDs and checks unknown prices', async () => {
+    const { cfg, save, generate, push, standard, calls, call, ctx } = await fixture();
+    cfg.history_days = 0;
+    Object.assign(cfg, { budget: { daily_usd: 0.03, monthly_usd: 0.06, max_count: 1 } });
+    await save();
+    const check = (args = {}) =>
+      call('media_validate_request', {
+        tool: 'media_generate_image',
+        arguments: { prompt: 'ok', ...args },
+      });
+    expect((await check({ profile: 'queue' })).isError).toBe(true);
+    expect((await check({ n: 2 })).isError).toBe(true);
+    expect((await check()).isError).toBe(false);
+    push(standard, standard);
+    const second = () =>
+      new Gateway().call('media_generate_image', { prompt: 'ok', request_id: 'reserved-second' }, ctx);
+    const both = await Promise.all([generate({ request_id: 'reserved-first' }), second()]);
+    expect(both.filter((r) => !r.isError)).toHaveLength(1);
+    expect(both.find((r) => r.isError)?.structuredContent).toMatchObject({
+      error_code: 'budget_exceeded',
+      submitted: false,
+    });
+    expect((await check()).isError).toBe(true);
+    expect(calls).toHaveLength(1);
+    Object.assign(cfg, { budget: { daily_usd: 0.06, monthly_usd: 0.06 } });
+    await save();
+    expect((await (both[0]?.isError ? generate({ request_id: 'reserved-first' }) : second())).isError).toBe(
+      false,
+    );
+    expect(calls).toHaveLength(2);
+  });
+  it('limits active generations by profile across gateways, and releases after an uncertain POST', async () => {
+    const { cfg, save, generate, responses, push, standard, calls, ctx } = await fixture();
+    Object.assign(cfg.profiles.studio, { max_concurrency: 1 });
+    Object.assign(cfg, { budget: { daily_usd: 0.06 } });
+    await save();
+    const gate = Promise.withResolvers<ServerResponse>();
+    responses.push((r) => gate.resolve(r));
+    const first = generate();
+    const response = await Promise.race([
+      gate.promise,
+      first.then(() => {
+        throw Error('request rejected before mock');
+      }),
+    ]);
+    try {
+      const other = await new Gateway().call('media_generate_image', { prompt: 'ok' }, ctx);
+      expect(other.structuredContent).toMatchObject({ submitted: false, error_code: 'profile_busy' });
+    } finally {
+      response.writeHead(524).end();
+      await first;
+    }
+    push(standard);
+    expect((await generate()).isError).toBe(false);
+    expect((await generate()).structuredContent?.error_code).toBe('budget_exceeded');
+    expect(calls).toHaveLength(2);
+  }, 10000);
+
+  it('retries transient GETs only, with a bounded budget and recoverable receipts', async () => {
+    const { generate, call, calls, responses, push, standard } = await fixture();
+    push({ id: 'retry-job' });
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    const unavailable = (r: ServerResponse) => r.writeHead(503).end('PRIVATE');
+    responses.push(unavailable, unavailable, unavailable);
+    const result = await call('media_get_task', { task_id });
+    expect(result.structuredContent).toMatchObject({ error_code: 'recoverable', receipts: [task_id] });
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    responses.push((r) => r.writeHead(429, { 'Retry-After': '60' }).end());
+    const limited = await call('media_get_task', { task_id });
+    expect(limited.isError).toBe(true);
+    expect(limited.structuredContent).toMatchObject({ retry_after_seconds: 60, submitted: false });
+    expect(calls).toHaveLength(5);
+    clock.mockReturnValue(now + 60000);
+    responses.push(
+      (r) => r.destroy(),
+      (r) => r.writeHead(502).end(),
+    );
+    push({ status: 'completed', ...standard });
+    expect((await call('media_get_task', { task_id })).isError).toBe(false);
+    expect(calls.slice(1).every((c) => c.method === 'GET')).toBe(true);
+    expect(calls).toHaveLength(8);
+  });
+  it('persists a short poll delay before sleeping, even if the caller disconnects', async () => {
+    const { api, ctx, call, generate, push, responses, calls, standard } = await fixture();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    push({ id: 'short-wait' });
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    clock.mockReturnValue(now + 1000);
+    responses.push((res) => res.writeHead(429, { 'Retry-After': '4' }).end());
+    const controller = new AbortController();
+    const polling = api.call('media_get_task', { task_id }, { ...ctx, signal: controller.signal });
+    try {
+      await vi.waitFor(async () => {
+        expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+          items: [{ status: 'in_use', next_poll_at: now + 5000 }],
+        });
+      });
+    } finally {
+      controller.abort();
+      await polling;
+    }
+    expect((await polling).structuredContent).toMatchObject({ retry_after_seconds: 4 });
+    const resume = () => new Gateway().call('media_get_task', { task_id }, ctx);
+    clock.mockReturnValue(now + 4000);
+    expect((await resume()).structuredContent).toMatchObject({ status: 'pending', poll_after_seconds: 1 });
+    expect(calls).toHaveLength(2);
+    clock.mockReturnValue(now + 5000);
+    push({ status: 'completed', ...standard });
+    expect((await resume()).structuredContent?.status).toBe('completed');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET', 'GET']);
+  });
+  it('keeps a short download delay if interrupted before the first retry', async () => {
+    const { ctx, push, png, calls } = await fixture();
+    const now = Date.UTC(2026, 3, 5, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const controller = new AbortController();
+    const network: Network = {
+      resolve: async () => ['1.1.1.1'],
+      request: vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 503,
+          headers: { 'retry-after': '3' },
+          close: () => controller.abort(),
+        })
+        .mockResolvedValueOnce({ status: 200, headers: {}, body: [png], close: vi.fn() }),
+    };
+    push({ data: [{ url: 'https://media.example/image.png' }] });
+    const result = await new Gateway({ network }).call(
+      'media_generate_image',
+      { prompt: 'download' },
+      { ...ctx, signal: controller.signal },
+    );
+    expect(result.structuredContent).toMatchObject({ retry_after_seconds: 3, submitted: true });
+    const task_id = (result.structuredContent?.receipts as string[] | undefined)?.[0];
+    expect(task_id).toBeTypeOf('string');
+    const resume = () => new Gateway({ network }).call('media_get_task', { task_id }, ctx);
+    expect((await resume()).structuredContent).toMatchObject({ status: 'pending', poll_after_seconds: 3 });
+    expect(network.request).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 3000);
+    expect((await resume()).structuredContent?.status).toBe('completed');
+    expect(network.request).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(1);
+  });
+  it('keeps Retry-After across worker restarts without delaying other receipts', async () => {
+    const { runWorker } = await import('../src/tasks/worker.js');
+    const { generate, call, calls, responses, push, standard, root, config } = await fixture();
+    const now = Date.UTC(2026, 2, 9, 8);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const once = () => runWorker(root, config, new AbortController().signal, true);
+    push({ id: 'slow' });
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    const due = now + 61000;
+    clock.mockReturnValue(now + 1000);
+    responses.push((r) => r.writeHead(503, { 'Retry-After': new Date(due).toUTCString() }).end());
+    expect(await once()).toEqual({ failed: 1, completed: 0, pending: 0 });
+    expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+      items: [{ task_id, next_poll_at: due }],
+    });
+    push({ id: 'fast' }, { status: 'completed', ...standard }, { status: 'completed', ...standard });
+    await generate({ profile: 'queue', wait: false });
+    clock.mockReturnValue(now + 21000);
+    expect(await once()).toEqual({ failed: 0, completed: 1, pending: 0 });
+    expect((await call('media_get_task', { task_id })).structuredContent).toMatchObject({
+      status: 'pending',
+      poll_after_seconds: 40,
+      submitted: false,
+    });
+    expect(calls.map((c) => c.path)).toEqual(['/v1/queue', '/v1/jobs/slow', '/v1/queue', '/v1/jobs/fast']);
+    clock.mockReturnValue(due);
+    expect(await once()).toEqual({ failed: 0, completed: 1, pending: 0 });
+    expect(calls.at(-1)?.path).toBe('/v1/jobs/slow');
+  });
+  it('honors a workflow download delay after switching from a polling receipt', async () => {
+    const { call, calls, push, ctx, png } = await fixture();
+    const now = Date.UTC(2026, 2, 9, 8);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const network: Network = {
+      resolve: async () => ['1.1.1.1'],
+      request: vi
+        .fn()
+        .mockResolvedValueOnce({ status: 429, headers: { 'retry-after': '90' }, close: vi.fn() })
+        .mockResolvedValueOnce({ status: 200, headers: {}, body: [png], close: vi.fn() }),
+    };
+    const args = {
+      workflow_id: 'download-delay',
+      steps: [{ tool: 'media_generate_image', arguments: { profile: 'queue', prompt: 'x' } }],
+    };
+    const plan_id = (await call('media_plan_workflow', args)).structuredContent?.plan_id;
+    const resume = (recover_only: boolean) =>
+      new Gateway({ network }).call('media_run_workflow', { ...args, plan_id, recover_only }, ctx);
+    push({ id: 'slow' }, { status: 'completed', data: [{ url: 'https://cdn.invalid/img' }] });
+    const old = (await resume(false)).structuredContent?.task_id;
+    clock.mockReturnValue(now + 1000);
+    const limited = await resume(true);
+    expect(limited.structuredContent).toMatchObject({ submitted: false, poll_after_seconds: 90 });
+    const task_id = limited.structuredContent?.task_id;
+    expect(task_id).not.toBe(old);
+    expect((await call('media_list_tasks')).structuredContent).toMatchObject({
+      items: [{ task_id, status: 'download', next_poll_at: now + 91000 }],
+    });
+    clock.mockReturnValue(now + 90000);
+    expect((await resume(true)).structuredContent).toMatchObject({
+      status: 'pending',
+      poll_after_seconds: 1,
+    });
+    expect(network.request).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 91000);
+    expect((await resume(true)).structuredContent).toMatchObject({ status: 'completed', submitted: false });
+    expect(network.request).toHaveBeenCalledTimes(2);
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'GET']);
+  });
   it('discards unexpected binary job responses before returning a recovery error', async () => {
     const { root, generate, call, push, binary, png } = await fixture();
     binary('image/png', png);

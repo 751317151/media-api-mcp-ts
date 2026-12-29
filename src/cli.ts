@@ -21,6 +21,8 @@ import { generationTools } from './tools.js';
 const help = [
   `media-api-mcp-ts ${VERSION}`,
   '  serve                                  MCP over stdio (default)',
+  '  worker --root PATH [--once]             Resume existing project receipts only (GET)',
+  '  export-profile --profile NAME --write FILE  Export one profile without key bindings',
   '  console --root PATH [--port 0]        Local operator console with a private URL',
   '  serve-http --root PATH [--port 8787]    Loopback /mcp with MEDIA_API_HTTP_TOKEN',
   '  init [--base-url URL] [--model NAME] [--profile NAME] [--auth bearer|header|none]',
@@ -47,7 +49,12 @@ export function registration(client: string, envNames: string[] = []) {
     'tool_timeout_sec = 720',
   ];
   if (envNames.length) lines.push(`env_vars = ${JSON.stringify([...new Set(envNames)])}`);
-  for (const name of [...Object.keys(generationTools), 'media_cancel_task'])
+  for (const name of [
+    ...Object.keys(generationTools),
+    'media_cancel_task',
+    'media_set_asset_tags',
+    'media_run_workflow',
+  ])
     lines.push('', `[mcp_servers.media_api.tools.${name}]`, 'approval_mode = "prompt"');
   return lines.join('\n');
 }
@@ -103,6 +110,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       args: argv,
       allowPositionals: true,
       options: {
+        once: { type: 'boolean' },
         'base-url': { type: 'string' },
         model: { type: 'string' },
         profile: { type: 'string' },
@@ -131,6 +139,44 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       'Unexpected arguments. See --help.',
     );
     switch (cmd) {
+      case 'worker': {
+        requireThat(v.root, 'Provide --root for a single dedicated project.');
+        const controller = new AbortController();
+        const stop = () => controller.abort();
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+        try {
+          const result = await (await import('./tasks/worker.js')).runWorker(
+            v.root,
+            configPath(),
+            controller.signal,
+            !!v.once,
+          );
+          console.log(JSON.stringify(result));
+          if (result.failed) return 1;
+        } finally {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+        }
+        break;
+      }
+      case 'export-profile': {
+        requireThat(v.profile && v.write, 'Provide --profile and a new --write path.');
+        const raw = JSON.parse((await readConfigText(configPath())).replace(/^\uFEFF/, ''));
+        const cfg = parseConfig(raw);
+        requireThat(Object.hasOwn(cfg.profiles, v.profile), 'Unknown profile.');
+        const p = raw.profiles[v.profile];
+        if (p.auth) delete p.auth.key_env;
+        const next = { version: cfg.version, default: v.profile, profiles: { [v.profile]: p } };
+        parseConfig(next);
+        const text = JSON.stringify(next, null, 2);
+        requireThat(Buffer.byteLength(text) + 1 <= CONFIG_LIMIT, 'Template too large.');
+        await writeFile(resolve(v.write), `${text}\n`, { flag: 'wx', mode: 0o600 });
+        console.log(
+          'Exported one local profile. Check custom URLs, headers and template literals before sharing.',
+        );
+        break;
+      }
       case 'serve':
         await (await import('./server.js')).serve();
         break;

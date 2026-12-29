@@ -8,6 +8,7 @@ import { discard, saveFile, temporary } from '../core/workspace.js';
 import type { Asset } from '../providers/adapter.js';
 import { mediaLimit, recordFor, type Session, ttl } from '../tasks/session.js';
 import type { Claim } from '../tasks/store.js';
+import { assetReference } from './catalog.js';
 import { decode, type FileInfo, inspectFile } from './files.js';
 
 interface Slot {
@@ -19,6 +20,7 @@ interface Slot {
 }
 interface Batch {
   session: Session;
+  poll?: Claim;
   out: string;
   kind: Medium;
   limit: number;
@@ -64,12 +66,14 @@ async function readSlot(
     }
   }
   requireThat(asset.url, 'Expected a media URL or Base64 string at this position.');
-  await download(asset.url, path, limit, trace, signal, batch.network);
+  await download(asset.url, path, limit, trace, signal, batch.network, (until) =>
+    batch.session.defer(slot.ticket ?? batch.poll, until),
+  );
   trace.mark(`Validate downloaded ${kind}`);
   return decodeOne(validate);
 }
-async function processBatch(batch: Batch, slots: Slot[], poll?: Claim) {
-  const { session, signal, out, kind } = batch;
+async function processBatch(batch: Batch, slots: Slot[]) {
+  const { session, signal, out, kind, poll } = batch;
   const { trace } = session;
   const decodeOne = series();
   const commit = series();
@@ -87,7 +91,12 @@ async function processBatch(batch: Batch, slots: Slot[], poll?: Claim) {
         current.mark(`Save ${kind}`);
         const bytes = (await stat(path)).size;
         const final = await saveFile(out, path, `${stamp}-${item.index}.${info.extension}`);
-        item.saved = { ...info, path: final, bytes };
+        item.saved = {
+          ...info,
+          path: final,
+          ...assetReference(session.root, final, kind),
+          bytes,
+        };
         // Once publication starts, finish the task bookkeeping even on client cancellation.
         if (item.ticket) session.retire(item.ticket);
         else await session.cover(poll, item.asset.position);
@@ -142,9 +151,8 @@ export async function deliver(
     }
   }
   await processBatch(
-    { session, out, kind, limit: mediaLimit(target), signal, preview, network },
+    { session, poll, out, kind, limit: mediaLimit(target), signal, preview, network },
     slots,
-    poll,
   );
   if (combined.size < n)
     session.trace.errors.push(`Provider returned ${combined.size} of ${n} requested results.`);

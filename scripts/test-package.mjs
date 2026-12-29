@@ -33,6 +33,10 @@ try {
     'docs/config.schema.json',
     'docs/migration.md',
     'docs/providers.md',
+    'docs/roadmap.md',
+    'examples/mengma.json',
+    'dist/tasks/worker.js',
+    'dist/tasks/workflow.js',
     'dist/console-image.js',
     'dist/core/capabilities.js',
     'dist/core/json-worker.js',
@@ -76,18 +80,24 @@ try {
   const cli = async (...args) => (await run(process.execPath, [entry, ...args], opts)).stdout.trim();
   assert.equal(await cli('--version'), manifest.version);
   assert.equal(await cli('config-path'), config);
-  assert.match(await cli('self-test'), /PASS .*12 tools.*image-to-image/);
+  assert.match(await cli('self-test'), /PASS .*19 tools.*image-to-image.*workflow restart.*recover_only/);
   assert.ok(!existsSync(config));
   const generated = JSON.parse(await cli('client-config', 'json'));
   assert.deepEqual(generated.mcpServers.media_api.args, [entry, 'serve']);
-  const exampleNames = ['openai', 'gemini', 'flux', 'runway', 'elevenlabs'];
+  const exampleNames = ['openai', 'gemini', 'flux', 'runway', 'elevenlabs', 'mengma'];
   await cli('init', '--preset', exampleNames.join(','));
+  const copy = join(base, 'mengma.json');
+  await cli('export-profile', '--profile', 'mengma', '--write', copy);
+  const exported = JSON.parse(await readFile(copy, 'utf8'));
+  assert.deepEqual(Object.keys(exported.profiles), ['mengma']);
+  assert.ok(!('key_env' in exported.profiles.mengma.auth));
+  await cli('worker', '--once', '--root', ws);
   const cfg = JSON.parse(await readFile(config, 'utf8'));
   assert.deepEqual(Object.keys(cfg.profiles), exampleNames);
   assert.equal(cfg.defaults.image_to_image, 'openai');
   for (const name of ['openai', 'gemini', 'flux']) assert.ok(cfg.profiles[name].images.from_image);
   for (const p of Object.values(cfg.profiles)) env[p.auth.key_env] = 'example-only';
-  assert.equal((await cli('doctor')).split(' OK').length, 6);
+  assert.equal((await cli('doctor')).split(' OK').length, 7);
   assert.deepEqual(
     JSON.parse(await cli('schema')),
     JSON.parse(await readFile(join(dir, 'docs', 'config.schema.json'), 'utf8')),
@@ -128,5 +138,5 @@ try {
   await rm(base, { recursive: true, force: true, maxRetries: 2 });
 }
 console.log(
-  'PASS | packed npm install | CLI + stdio | five presets | config schema | console JS + CSS | cleanup',
+  'PASS | packed npm install | CLI + stdio | six presets | config schema | console JS + CSS | cleanup',
 );

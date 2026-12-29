@@ -43,6 +43,7 @@ export const routes = {
 export const templates: Record<string, string> = {
   custom: '自定义 · OpenAI 兼容',
   openai: 'OpenAI · 图片',
+  mengma: '梦马 · 图片',
   gemini: 'Gemini · 图片',
   flux: 'FLUX · 图片',
   runway: 'Runway · 视频',
@@ -60,6 +61,29 @@ export function updateOperation(p: Profile, a: Action, patch: Partial<Op>): Prof
   const initial: Op = acceptsImages(a) ? { path, transport: 'multipart' } : { path };
   const settings = p[group] ?? (group === 'images' ? { response_format: 'omit' } : {});
   return { ...p, [group]: { ...settings, [slot]: { ...(getOperation(p, a) ?? initial), ...patch } } };
+}
+// Compact image examples omit size or n. Preserve those omissions when changing the format.
+export function setImageFormat(
+  p: Profile,
+  response_format: NonNullable<Profile['images']>['response_format'],
+): Profile {
+  let next: Profile = { ...p, images: { ...p.images, response_format } };
+  for (const a of ['image', 'image_to_image', 'edit'] as const) {
+    const body = getOperation(p, a)?.body;
+    if (
+      body?.model !== '{{model}}' ||
+      body.prompt !== '{{prompt}}' ||
+      !Object.entries(body).every(
+        ([k, v]) => ['model', 'prompt', 'size', 'n', 'response_format'].includes(k) && v === `{{${k}}}`,
+      )
+    )
+      continue;
+    const updated = { ...body };
+    if (response_format === 'omit') delete updated.response_format;
+    else updated.response_format = '{{response_format}}';
+    next = updateOperation(next, a, { body: updated });
+  }
+  return next;
 }
 export function toggleAction(d: Draft, a: Action): Draft {
   if (d.active.includes(a)) return { ...d, active: d.active.filter((key) => key !== a) };
@@ -174,6 +198,11 @@ function cleanProfile(d: Draft, original?: Profile) {
       if (settings) Reflect.deleteProperty(settings, slot);
       continue;
     }
+    const allowed = new Set([op.model ?? p.model, ...(op.models ?? [])]);
+    if (op.model_settings?.some((s) => !allowed.has(s.model)))
+      throw Error(
+        `${labels[a]}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。`,
+      );
     op.path = op.path.trim();
     if (!route(op.path) || op.path.length > 512)
       throw Error(`${labels[a]}的请求路径应为相对路径，请将域名放在 API 基础地址中。`);

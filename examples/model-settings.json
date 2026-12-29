@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "default": "studio",
+  "profiles": {
+    "studio": {
+      "base_url": "https://example.com/v1",
+      "auth": { "type": "bearer", "key_env": "STUDIO_API_KEY" },
+      "images": {
+        "generate": {
+          "path": "images/generations",
+          "model": "standard",
+          "models": ["fast", "legacy"],
+          "model_settings": [
+            {
+              "model": "fast",
+              "tags": ["draft"],
+              "size": "512x512",
+              "sizes": ["512x512", "768x512"],
+              "max_count": 2,
+              "cost_usd": 0.01,
+              "response_format": "b64_json"
+            },
+            { "model": "legacy", "enabled": false }
+          ]
+        }
+      }
+    }
+  }
+}

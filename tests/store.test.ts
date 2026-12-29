@@ -27,6 +27,27 @@ function setup(config: string, readOnly = false) {
 }
 
 describe('protected recovery records and task history', () => {
+  it('retains duplicate guards for seven days even with usage history disabled', async () => {
+    const { config, root } = await sandbox();
+    const store = setup(config);
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const first = store.reserve(root, 'request-test', 'digest');
+      expect(first.key).toBeTruthy();
+      clock.mockReturnValue(start + 7 * 86400000 - 1);
+      store.sweep(0);
+      expect(store.reserve(root, 'request-test', 'digest')).toMatchObject({
+        conflict: false,
+        status: 'unconfirmed',
+      });
+      clock.mockReturnValue(start + 7 * 86400000);
+      store.sweep(0);
+      expect(store.reserve(root, 'request-test', 'digest').key).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+  });
   beforeEach(() => vi.stubEnv('MEDIA_API_TASK_KEY', randomBytes(32).toString('base64')));
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -10,6 +10,49 @@ const read = (name: string) => JSON.parse(readFileSync(`examples/${name}.json`, 
 const basic = () => read('basic');
 const profiles = () => read('profiles');
 
+describe('operation model settings', () => {
+  it.each([
+    [{ model: 'unlisted' }],
+    [{ model: 'demo' }, { model: 'demo' }],
+    [{ model: 'demo', max_input_images: 1 }],
+    [{ model: 'demo', sizes: ['512x512'] }],
+    [{ model: 'demo', voice: 'default' }],
+    [{ model: 'demo', max_count: 5 }],
+    [{ model: 'demo', tags: ['  '] }],
+    [{ model: 'demo', path: 'other' }],
+  ])('rejects inconsistent or unsafe settings %#', (...model_settings) => {
+    const config = starter('https://api.example.test', 'demo');
+    Object.assign(config.profiles.default?.images.generate ?? {}, { model_settings });
+    expect(() => parseConfig(config)).toThrow();
+  });
+  it('keeps unknown prices separate from zero and resolves per-model video defaults', () => {
+    const cfg = parseConfig({
+      default: 'film',
+      profiles: {
+        film: {
+          base_url: 'https://api.example.test',
+          model: 'movie',
+          videos: {
+            generate: {
+              path: 'video',
+              cost_usd: 1,
+              models: ['free', 'custom'],
+              model_settings: [
+                { model: 'free', cost_usd: 0 },
+                { model: 'custom', cost_usd: null, sizes: ['800x600'], size: '800x600' },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect(resolveModel(cfg, 'video', { model: 'free' }).op.cost_usd).toBe(0);
+    const custom = resolveModel(cfg, 'video', { model: 'custom' });
+    expect(custom.op.cost_usd).toBeUndefined();
+    expect(custom.profile.videos?.size).toBe('800x600');
+    expect(resolveModel(cfg, 'video', {}).profile.videos?.size).toBe('1280x720');
+  });
+});
 describe('Python v1 configuration', () => {
   it('enforces a byte limit before accepting UTF-8 and disallows reserved output folders', async () => {
     const { config } = await sandbox();

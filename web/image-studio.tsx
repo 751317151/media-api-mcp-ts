@@ -11,11 +11,18 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { type Action, acceptsImages, actions, medium, validSize } from '../src/core/capabilities.js';
+import {
+  type Action,
+  acceptsImages,
+  actions,
+  imageField,
+  medium,
+  validSize,
+} from '../src/core/capabilities.js';
 import { IMAGE_LIMIT } from '../src/core/errors.js';
 import { request } from './api.js';
 import type { Model, State } from './main.js';
-import { labels, routePreview } from './profile.js';
+import { getOperation, labels, type Op, routePreview } from './profile.js';
 
 export type Reference = { name: string; bytes: number; id: string } & (
   | { file: File }
@@ -29,6 +36,27 @@ interface Result {
   errors: string[];
   warnings: string[];
   receipts: string[];
+}
+function ResultMapping({ op, count }: { op: Op; count: number }) {
+  const url = op.result?.url ?? 'data.*.url';
+  const base64 = op.result?.base64 ?? 'data.*.b64_json';
+  const field =
+    count && (op.transport === 'multipart' || op.image_encoding)
+      ? imageField(op.image_field, op.image_encoding, count)
+      : undefined;
+  return (
+    <section className="result-mapping" aria-label="请求与结果映射">
+      <strong>
+        {op.transport === 'multipart' ? 'multipart' : 'JSON'} · {op.poll ? '异步轮询' : '同步返回'}
+      </strong>
+      {count > 0 && <span>参考图 · {field ?? '自定义模板'}</span>}
+      {op.poll && <span>轮询 · GET {op.poll.path}</span>}
+      {op.poll?.content_path && <span>结果 · GET {op.poll.content_path}</span>}
+      {url && <span>URL · {url}</span>}
+      {base64 && <span>Base64 · {base64}</span>}
+      {!url && !base64 && <span>直接接收媒体文件</span>}
+    </section>
+  );
 }
 interface Props {
   data: State;
@@ -128,17 +156,26 @@ function Controls({ model }: { model: Model }) {
   return (
     <div className="form-grid studio-controls">
       {model.controls.includes('size') && (
-        <label className="field">
+        <label className="field" htmlFor="test-size">
           <span>输出尺寸</span>
-          <input
-            aria-label="输出尺寸"
-            name="size"
-            defaultValue={model.size}
-            required
-            pattern="[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"
-            title="宽x高，例如 1024x1024"
-            maxLength={20}
-          />
+          {model.sizes?.length ? (
+            <select aria-label="输出尺寸" id="test-size" name="size" defaultValue={model.size}>
+              {model.sizes.map((size) => (
+                <option key={size}>{size}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="输出尺寸"
+              id="test-size"
+              name="size"
+              defaultValue={model.size}
+              required
+              pattern="[1-9][0-9]{1,3}x[1-9][0-9]{1,3}"
+              title="宽x高，例如 1024x1024"
+              maxLength={20}
+            />
+          )}
         </label>
       )}
       {count > 1 && (
@@ -190,9 +227,24 @@ function Controls({ model }: { model: Model }) {
         </label>
       )}
       {model.controls.includes('voice') && (
-        <label className="field">
+        <label className="field" htmlFor="test-voice">
           <span>音色</span>
-          <input name="voice" required maxLength={512} defaultValue={model.voice} />
+          {model.voices?.length ? (
+            <select aria-label="音色" id="test-voice" name="voice" defaultValue={model.voice}>
+              {model.voices.map((voice) => (
+                <option key={voice}>{voice}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="音色"
+              id="test-voice"
+              name="voice"
+              required
+              maxLength={512}
+              defaultValue={model.voice}
+            />
+          )}
         </label>
       )}
       {model.controls.includes('speed') && (
@@ -329,6 +381,7 @@ export function InterfaceTest({
     revision: string;
     files: Reference[];
     endpoint: string;
+    operation: Op;
     estimate?: number;
   }>();
   const maxPrompt = model?.prompt_max ?? 12000;
@@ -377,7 +430,18 @@ export function InterfaceTest({
   }
   function review(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!model?.configured || !profile || !imagesReady || !prompt.trim() || busy || issue) return;
+    if (
+      !model?.configured ||
+      model.enabled === false ||
+      !profile ||
+      !imagesReady ||
+      !prompt.trim() ||
+      busy ||
+      issue
+    )
+      return;
+    const operation = getOperation(profile, capability);
+    if (!operation) return setError('接口配置已变化，请刷新后重新选择。');
     const args = settings(e.currentTarget, model);
     if (args.size && model.sizes && !model.sizes.includes(args.size)) {
       setError(`该模型支持的尺寸为 ${model.sizes.join('、')}`);
@@ -393,6 +457,7 @@ export function InterfaceTest({
       args,
       revision: data.revision,
       files: references,
+      operation,
       endpoint: routePreview(
         args.voice ? { ...profile, audio: { ...profile.audio, voice: args.voice } } : profile,
         capability,
@@ -493,26 +558,32 @@ export function InterfaceTest({
                 {models.map((m) => (
                   <option key={modelKey(m)} value={modelKey(m)}>
                     {m.profile} · {m.model || '接口默认模型'}
-                    {m.configured ? '' : '（待配置凭据）'}
+                    {m.enabled === false ? '（已停用）' : m.configured ? '' : '（待配置凭据）'}
                   </option>
                 ))}
               </select>
             </label>
           ) : null}
-          {!model?.configured && (
-            <div className="studio-setup">
-              <p>
-                {model
-                  ? '该接口尚未配置凭据。请补充密钥或选择其他接口。'
-                  : available.length
-                    ? '请选择已配置的能力，或在表单配置中启用该能力并保存。'
-                    : '请先在表单配置中保存接口和模型。'}
-              </p>
-              <button type="button" className="secondary" onClick={onConfig}>
-                <Settings2 size={15} />
-                去配置接口
-              </button>
-            </div>
+          {model?.enabled === false ? (
+            <p className="notice" role="status">
+              该模型已停用，请明确选择其他模型。
+            </p>
+          ) : (
+            !model?.configured && (
+              <div className="studio-setup">
+                <p>
+                  {model
+                    ? '该接口尚未配置凭据。请补充密钥或选择其他接口。'
+                    : available.length
+                      ? '请选择已配置的能力，或在表单配置中启用该能力并保存。'
+                      : '请先在表单配置中保存接口和模型。'}
+                </p>
+                <button type="button" className="secondary" onClick={onConfig}>
+                  <Settings2 size={15} />
+                  去配置接口
+                </button>
+              </div>
+            )
           )}
           {needsImages && model && (
             <div className="studio-picker">
@@ -646,7 +717,14 @@ export function InterfaceTest({
             <button
               type="submit"
               className="primary"
-              disabled={busy || !model?.configured || !imagesReady || !prompt.trim() || !!issue}
+              disabled={
+                busy ||
+                !model?.configured ||
+                model.enabled === false ||
+                !imagesReady ||
+                !prompt.trim() ||
+                !!issue
+              }
             >
               {busy ? <LoaderCircle className="spin" size={16} /> : <FlaskConical size={16} />}
               {busy ? '测试中…' : '检查并测试'}
@@ -753,6 +831,7 @@ export function InterfaceTest({
               {kind === 'image' ? `生成 ${draft.args.n ?? 1} 张图片。` : ''}服务商可能收费。
             </p>
             <code>{draft.endpoint}</code>
+            <ResultMapping op={draft.operation} count={draft.files.length} />
             <p>
               {[
                 draft.args.model || '接口默认模型',

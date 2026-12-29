@@ -10,6 +10,7 @@ export function submissionEndpoint(target: Target, input: Generation) {
     requireThat(
       voice && /^[a-zA-Z0-9_-]{1,128}$/.test(voice),
       'Supply an alphanumeric voice ID, optionally with dashes and underscores.',
+      'voice',
     );
     path = path.replace('{voice}', voice);
   }

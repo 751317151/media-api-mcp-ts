@@ -1,7 +1,10 @@
 import type { FileInfo } from '../media/files.js';
+import type { Action, SelectionReason } from './config.js';
 import { safeError } from './errors.js';
 export interface Saved extends FileInfo {
   path: string;
+  relative_path: string;
+  asset_id: string;
   bytes: number;
 }
 export class Trace {
@@ -12,11 +15,16 @@ export class Trace {
   readonly errors: string[] = [];
   readonly warnings: string[] = [];
   submitted = false;
+  selection?: { profile: string; model: string; capability: Action; selection_reason: SelectionReason };
+  duplicate?: 'duplicate_request' | 'request_id_conflict';
+  originalStatus?: string;
+  errorField?: string;
   stage = 'Local checks';
   count = 0;
   taskId?: string;
   progress?: number;
   pollAfter?: number;
+  retryAt?: number;
   status: 'pending' | 'completed' | 'failed' | 'cancelled' | 'partial' = 'completed';
   elapsed() {
     return `${((performance.now() - this.start) / 1000).toFixed(2)}s`;
