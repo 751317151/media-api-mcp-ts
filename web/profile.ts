@@ -1,0 +1,219 @@
+import {
+  type Action,
+  acceptsImages,
+  actions,
+  imageField,
+  validImageField,
+} from '../src/core/capabilities.js';
+import type { ConfigInput } from '../src/core/config.js';
+import { envPattern, route, validBase, validHeader, validName } from '../src/core/routes.js';
+export type Profile = ConfigInput['profiles'][string];
+export type Op = NonNullable<NonNullable<Profile['images']>['generate']>;
+export type Poll = NonNullable<Op['poll']>;
+export type Auth = NonNullable<Profile['auth']>;
+export type Document = ConfigInput;
+export interface Draft {
+  original?: string;
+  template: string;
+  name: string;
+  profile: Profile;
+  active: Action[];
+}
+export const labels = {
+  image: '文生图',
+  image_to_image: '图生图',
+  edit: '图片编辑',
+  video: '文生视频',
+  image_video: '图生视频',
+  speech: '语音合成',
+  audio: '音效生成',
+  music: '音乐生成',
+} satisfies Record<Action, string>;
+export { actions };
+export const routes = {
+  image: ['images', 'generate', 'images/generations'],
+  image_to_image: ['images', 'from_image', 'images/edits'],
+  edit: ['images', 'edit', 'images/edits'],
+  video: ['videos', 'generate', 'videos/generations'],
+  image_video: ['videos', 'from_image', 'videos/from-image'],
+  speech: ['audio', 'speech', 'audio/speech'],
+  audio: ['audio', 'generate', 'audio/generations'],
+  music: ['audio', 'music', 'music/generations'],
+} as const;
+export const templates: Record<string, string> = {
+  custom: '自定义 · OpenAI 兼容',
+  openai: 'OpenAI · 图片',
+  gemini: 'Gemini · 图片',
+  flux: 'FLUX · 图片',
+  runway: 'Runway · 视频',
+  elevenlabs: 'ElevenLabs · 音频',
+};
+export const envName = (name: string) =>
+  `${name.trim().toUpperCase().replaceAll('-', '_') || 'MEDIA'}_API_KEY`;
+export function getOperation(p: Profile, a: Action): Op | undefined {
+  const [group, slot] = routes[a];
+  const data = p[group] as Partial<Record<typeof slot, Op | null>> | undefined;
+  return data?.[slot] ?? undefined;
+}
+export function updateOperation(p: Profile, a: Action, patch: Partial<Op>): Profile {
+  const [group, slot, path] = routes[a];
+  const initial: Op = acceptsImages(a) ? { path, transport: 'multipart' } : { path };
+  const settings = p[group] ?? (group === 'images' ? { response_format: 'omit' } : {});
+  return { ...p, [group]: { ...settings, [slot]: { ...(getOperation(p, a) ?? initial), ...patch } } };
+}
+export function toggleAction(d: Draft, a: Action): Draft {
+  if (d.active.includes(a)) return { ...d, active: d.active.filter((key) => key !== a) };
+  // Reuse an existing upload protocol only on the first explicit opt-in. Keep the routes independent.
+  const source =
+    a === 'image_to_image' && !getOperation(d.profile, a) && d.active.includes('edit')
+      ? getOperation(d.profile, 'edit')
+      : undefined;
+  return {
+    ...d,
+    profile: updateOperation(d.profile, a, source ? { transport: 'json', ...structuredClone(source) } : {}),
+    active: actions.filter((key) => d.active.includes(key) || a === key),
+  };
+}
+export const capabilities = (p: Profile) => actions.filter((a) => getOperation(p, a));
+export function createDraft(config: Document | null, template = 'custom', preset?: Profile): Draft {
+  const base = preset ? template : 'studio';
+  let name = base;
+  for (let n = 2; config && Object.hasOwn(config.profiles, name); n++) name = `${base}_${n}`;
+  const profile = preset
+    ? structuredClone(preset)
+    : updateOperation({ base_url: '', auth: { type: 'bearer' } }, 'image', {});
+  if (profile.auth) delete profile.auth.key_env;
+  return { template, name, profile, active: capabilities(profile) };
+}
+export function editDraft(config: Document, name: string): Draft {
+  const profile = structuredClone(config.profiles[name]);
+  if (!profile || !Object.hasOwn(config.profiles, name)) throw Error('所选接口已不存在。');
+  return { original: name, template: '', name, profile, active: capabilities(profile) };
+}
+/** Strip only a known multi-segment operation suffix, never a custom single segment. */
+export function normalizedBase(p: Profile, active: Action[]) {
+  const raw = p.base_url.trim();
+  if (!validBase(raw)) return raw;
+  const full = raw.replace(/\/+$/, '');
+  for (const a of active) {
+    const path = routes[a][2];
+    if (getOperation(p, a)?.path.replace(/^\//, '') === path && full.endsWith(`/${path}`)) {
+      const base = full.slice(0, -path.length - 1);
+      if (validBase(base)) return base;
+    }
+  }
+  return raw;
+}
+export function routePreview(
+  p: Profile,
+  a: Action,
+  base = normalizedBase(p, capabilities(p)),
+  model?: string,
+) {
+  const op = getOperation(p, a);
+
+  if (!op || !validBase(base) || !route(op.path.trim())) return '';
+  const path = op.path
+    .trim()
+    .replace(/^\//, '')
+    .replace('{model}', model || op.model || p.model || '{model}')
+    .replace('{voice}', p.audio?.voice ?? 'default');
+  return `${base.replace(/\/+$/, '')}/${path}`;
+}
+export function providers(config: Document, a: Action) {
+  return Object.keys(config.profiles).filter((name) => {
+    const p = config.profiles[name];
+    return p && getOperation(p, a);
+  });
+}
+function reconcile(previous: Document, next: Document, old?: string, name?: string) {
+  const defaults = { ...previous.defaults };
+  for (const a of actions) {
+    const supported = providers(next, a);
+    if (old && defaults[a] === old && name) defaults[a] = name;
+    if (defaults[a] && !supported.includes(defaults[a])) delete defaults[a];
+    if (!defaults[a] && supported.length > 1 && !supported.includes(next.default)) {
+      const prior = providers(previous, a);
+      const preferred = prior.length === 1 ? prior[0] : prior.find((p) => p === previous.default);
+      if (preferred && supported.includes(preferred)) defaults[a] = preferred;
+    }
+  }
+  if (previous.defaults || Object.keys(defaults).length) next.defaults = defaults;
+  return next;
+}
+export function removeProfile(cfg: Document, name: string): Document | null {
+  const profiles = { ...cfg.profiles };
+  delete profiles[name];
+  const first = Object.keys(profiles)[0];
+  if (!first) return null;
+  return reconcile(cfg, { ...cfg, profiles, default: cfg.default === name ? first : cfg.default });
+}
+
+function cleanProfile(d: Draft, original?: Profile) {
+  const p = structuredClone(d.profile);
+  if (p.base_url !== original?.base_url) p.base_url = normalizedBase(p, d.active);
+  if (!validBase(p.base_url))
+    throw Error(
+      '请填写有效的 API 基础地址。远程接口需使用 HTTPS，本机可用 HTTP，地址不能包含密钥或查询参数。',
+    );
+  if (p.model !== undefined) p.model = p.model.trim();
+  if (p.auth?.type === 'header' && !validHeader(p.auth.header ?? 'X-API-Key'))
+    throw Error('请填写有效的认证请求头名称，例如 X-API-Key。');
+  if (p.auth?.key_env != null && !envPattern.test(p.auth.key_env))
+    throw Error('请填写环境变量名，如 MEDIA_API_KEY。密钥请填在系统凭据库的 API Key 栏。');
+  if (!d.active.length) throw Error('请至少选择一项媒体能力。');
+  for (const group of ['images', 'videos', 'audio'] as const) {
+    if (!d.active.some((a) => routes[a][0] === group)) delete p[group];
+  }
+  for (const a of actions) {
+    const op = getOperation(p, a);
+    if (!op) continue;
+    if (!d.active.includes(a)) {
+      const [group, slot] = routes[a];
+      const settings = p[group];
+      if (settings) Reflect.deleteProperty(settings, slot);
+      continue;
+    }
+    op.path = op.path.trim();
+    if (!route(op.path) || op.path.length > 512)
+      throw Error(`${labels[a]}的请求路径应为相对路径，请将域名放在 API 基础地址中。`);
+    if (op.poll) {
+      if (!route(op.poll.path, true))
+        throw Error(`${labels[a]}的轮询路径需要包含一个 {id}，例如 jobs/{id}。`);
+      if ((op.poll.interval ?? 3) >= (p.timeout ?? 660))
+        throw Error(`${labels[a]}的轮询间隔应小于请求超时。`);
+      if (op.poll.ready?.length === 0) throw Error(`${labels[a]}需要至少一个成功状态。`);
+    }
+    if ((a === 'image_to_image' && op.transport === 'multipart') || op.image_encoding) {
+      const field = imageField(op.image_field, op.image_encoding, 1);
+      if (!validImageField(field) || Object.hasOwn(op.params ?? {}, field))
+        throw Error(
+          `${labels[a]}的参考图字段名无效或与已有参数重名。请使用 image、images 或接口指定的字段名。`,
+        );
+    }
+    if (acceptsImages(a) && op.transport !== 'multipart' && !op.body && !op.image_encoding)
+      throw Error(`${labels[a]}需要指定参考图格式，或在高级 JSON 中添加图片模板。`);
+  }
+  return p;
+}
+export function saveDraft(cfg: Document | null, d: Draft): Document {
+  const name = d.name.trim();
+  if (!validName(name))
+    throw Error('接口名称须以英文字母开头，只能含字母、数字、下划线和短横线，最多 48 位。');
+  if (cfg && name !== d.original && Object.hasOwn(cfg.profiles, name))
+    throw Error('此接口名称已存在，请换一个名称。');
+  const p = cleanProfile(d, d.original ? cfg?.profiles[d.original] : undefined);
+  if (!cfg) return { version: 2, default: name, profiles: { [name]: p } };
+  const profiles: Document['profiles'] = {};
+  for (const [key, value] of Object.entries(cfg.profiles)) {
+    if (key === d.original) profiles[name] = p;
+    else profiles[key] = value;
+  }
+  if (!d.original) profiles[name] = p;
+  return reconcile(
+    cfg,
+    { ...cfg, profiles, default: cfg.default === d.original ? name : cfg.default },
+    d.original,
+    name,
+  );
+}

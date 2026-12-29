@@ -1,0 +1,29 @@
+name: Verify MCP
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run schema
+      - run: git diff --exit-code -- docs/config.schema.json
+      - run: npm run test:package
+      - if: runner.os == 'Linux'
+        run: npx --no-install playwright-core install --with-deps chromium
+      - if: runner.os == 'Linux'
+        run: npm run test:ui

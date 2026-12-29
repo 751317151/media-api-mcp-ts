@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "default": "openai",
+  "profiles": {
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "auth": {
+        "type": "bearer",
+        "key_env": "OPENAI_API_KEY"
+      },
+      "model": "gpt-image-2.5-flare",
+      "images": {
+        "size": "1024x1024",
+        "max_count": 1,
+        "response_format": "omit",
+        "generate": {
+          "path": "images/generations"
+        },
+        "from_image": {
+          "path": "images/edits",
+          "transport": "multipart",
+          "image_field": "image[]"
+        },
+        "edit": {
+          "path": "images/edits",
+          "transport": "multipart",
+          "image_field": "image[]"
+        }
+      }
+    }
+  }
+}

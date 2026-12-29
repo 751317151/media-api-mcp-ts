@@ -1,0 +1,91 @@
+{
+  "version": 2,
+  "default": "runway",
+  "profiles": {
+    "runway": {
+      "base_url": "https://api.dev.runwayml.com/v1",
+      "auth": {
+        "type": "bearer",
+        "key_env": "RUNWAYML_API_SECRET"
+      },
+      "headers": {
+        "X-Runway-Version": "2024-11-06"
+      },
+      "model": "gen4.5",
+      "videos": {
+        "size": "1280x720",
+        "sizes": [
+          "1280x720",
+          "720x1280"
+        ],
+        "duration": 5,
+        "durations": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "generate": {
+          "path": "text_to_video",
+          "prompt_max": 1000,
+          "body": {
+            "model": "{{model}}",
+            "promptText": "{{prompt}}",
+            "ratio": "{{width}}:{{height}}",
+            "duration": "{{duration}}"
+          },
+          "poll": {
+            "path": "tasks/{id}",
+            "progress": "progress",
+            "progress_scale": "fraction",
+            "ready": [
+              "SUCCEEDED"
+            ],
+            "failed": [
+              "FAILED",
+              "CANCELLED"
+            ],
+            "interval": 5
+          },
+          "result": {
+            "url": "output.*",
+            "base64": ""
+          }
+        },
+        "from_image": {
+          "path": "image_to_video",
+          "prompt_max": 1000,
+          "body": {
+            "model": "{{model}}",
+            "promptText": "{{prompt}}",
+            "promptImage": "{{data_uri}}",
+            "ratio": "{{width}}:{{height}}",
+            "duration": "{{duration}}"
+          },
+          "poll": {
+            "path": "tasks/{id}",
+            "progress": "progress",
+            "progress_scale": "fraction",
+            "ready": [
+              "SUCCEEDED"
+            ],
+            "failed": [
+              "FAILED",
+              "CANCELLED"
+            ],
+            "interval": 5
+          },
+          "result": {
+            "url": "output.*",
+            "base64": ""
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "version": 2,
+  "default": "gemini",
+  "profiles": {
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "auth": {
+        "type": "header",
+        "header": "x-goog-api-key",
+        "key_env": "GEMINI_API_KEY"
+      },
+      "model": "gemini-3.1-flash-image",
+      "images": {
+        "size": "1024x1024",
+        "max_count": 1,
+        "response_format": "omit",
+        "generate": {
+          "path": "models/{model}:generateContent",
+          "body": {
+            "contents": [
+              {
+                "parts": [
+                  {
+                    "text": "{{prompt}}"
+                  }
+                ]
+              }
+            ],
+            "generationConfig": {
+              "responseModalities": [
+                "IMAGE"
+              ]
+            }
+          },
+          "result": {
+            "url": "",
+            "base64": "candidates.0.content.parts.*.inlineData.data"
+          }
+        },
+        "from_image": {
+          "path": "models/{model}:generateContent",
+          "body": {
+            "contents": [
+              {
+                "parts": [
+                  {
+                    "text": "{{prompt}}"
+                  },
+                  "{{images:inline_data}}"
+                ]
+              }
+            ],
+            "generationConfig": {
+              "responseModalities": [
+                "IMAGE"
+              ]
+            }
+          },
+          "result": {
+            "url": "",
+            "base64": "candidates.0.content.parts.*.inlineData.data"
+          }
+        },
+        "edit": {
+          "path": "models/{model}:generateContent",
+          "body": {
+            "contents": [
+              {
+                "parts": [
+                  {
+                    "text": "{{prompt}}"
+                  },
+                  {
+                    "inlineData": {
+                      "mimeType": "{{image_mime}}",
+                      "data": "{{image}}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "generationConfig": {
+              "responseModalities": [
+                "IMAGE"
+              ]
+            }
+          },
+          "result": {
+            "url": "",
+            "base64": "candidates.0.content.parts.*.inlineData.data"
+          }
+        }
+      }
+    }
+  }
+}

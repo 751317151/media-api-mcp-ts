@@ -1,0 +1,106 @@
+{
+  "version": 2,
+  "default": "flux",
+  "profiles": {
+    "flux": {
+      "base_url": "https://api.bfl.ai/v1",
+      "auth": {
+        "type": "header",
+        "header": "x-key",
+        "key_env": "BFL_API_KEY"
+      },
+      "model": "flux-2-pro",
+      "images": {
+        "size": "1024x1024",
+        "max_count": 1,
+        "response_format": "omit",
+        "generate": {
+          "path": "flux-2-pro",
+          "body": {
+            "prompt": "{{prompt}}",
+            "width": "{{width}}",
+            "height": "{{height}}"
+          },
+          "poll": {
+            "path": "get_result?id={id}",
+            "routing": "bfl",
+            "ready": [
+              "Ready"
+            ],
+            "failed": [
+              "Error",
+              "Failed",
+              "Request Moderated",
+              "Content Moderated",
+              "Task not found",
+              "No Card Generated"
+            ],
+            "interval": 2
+          },
+          "result": {
+            "url": "result.sample",
+            "base64": ""
+          }
+        },
+        "from_image": {
+          "path": "flux-2-pro",
+          "body": {
+            "prompt": "{{prompt}}",
+            "width": "{{width}}",
+            "height": "{{height}}",
+            "input_image": "{{images:numbered}}"
+          },
+          "poll": {
+            "path": "get_result?id={id}",
+            "routing": "bfl",
+            "ready": [
+              "Ready"
+            ],
+            "failed": [
+              "Error",
+              "Failed",
+              "Request Moderated",
+              "Content Moderated",
+              "Task not found",
+              "No Card Generated"
+            ],
+            "interval": 2
+          },
+          "result": {
+            "url": "result.sample",
+            "base64": ""
+          }
+        },
+        "edit": {
+          "path": "flux-2-pro",
+          "body": {
+            "prompt": "{{prompt}}",
+            "width": "{{width}}",
+            "height": "{{height}}",
+            "input_image": "{{image}}"
+          },
+          "poll": {
+            "path": "get_result?id={id}",
+            "routing": "bfl",
+            "ready": [
+              "Ready"
+            ],
+            "failed": [
+              "Error",
+              "Failed",
+              "Request Moderated",
+              "Content Moderated",
+              "Task not found",
+              "No Card Generated"
+            ],
+            "interval": 2
+          },
+          "result": {
+            "url": "result.sample",
+            "base64": ""
+          }
+        }
+      }
+    }
+  }
+}

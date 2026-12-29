@@ -1,0 +1,55 @@
+{
+  "version": 2,
+  "default": "elevenlabs",
+  "profiles": {
+    "elevenlabs": {
+      "base_url": "https://api.elevenlabs.io/v1",
+      "auth": {
+        "type": "header",
+        "header": "xi-api-key",
+        "key_env": "ELEVENLABS_API_KEY"
+      },
+      "audio": {
+        "voice": "JBFqnCBsd6RMkjVDRZzb",
+        "duration": 10,
+        "speech": {
+          "path": "text-to-speech/{voice}",
+          "model": "eleven_multilingual_v2",
+          "body": {
+            "model_id": "{{model}}",
+            "text": "{{text}}",
+            "voice_settings": {
+              "speed": "{{speed}}"
+            }
+          }
+        },
+        "generate": {
+          "path": "sound-generation",
+          "model": "eleven_text_to_sound_v2",
+          "duration_range": [
+            0.5,
+            30
+          ],
+          "body": {
+            "model_id": "{{model}}",
+            "text": "{{prompt}}",
+            "duration_seconds": "{{duration}}"
+          }
+        },
+        "music": {
+          "path": "music",
+          "model": "music_v1",
+          "duration_range": [
+            3,
+            600
+          ],
+          "body": {
+            "model_id": "{{model}}",
+            "prompt": "{{prompt}}",
+            "music_length_ms": "{{duration_ms}}"
+          }
+        }
+      }
+    }
+  }
+}

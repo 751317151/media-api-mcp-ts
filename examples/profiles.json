@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "default": "studio",
+  "profiles": {
+    "studio": {
+      "base_url": "https://api.example.com/v1",
+      "model": "your-image-model",
+      "auth": {
+        "type": "bearer"
+      },
+      "images": {
+        "size": "1024x1024",
+        "max_count": 1,
+        "response_format": "url",
+        "generate": {
+          "path": "images/generations"
+        },
+        "edit": {
+          "path": "images/edits",
+          "transport": "multipart",
+          "image_field": "auto"
+        }
+      }
+    },
+    "queue": {
+      "base_url": "https://queue.example.org/api",
+      "model": "your-queued-model",
+      "auth": {
+        "type": "header",
+        "header": "X-API-Key",
+        "key_env": "QUEUE_API_KEY"
+      },
+      "images": {
+        "response_format": "omit",
+        "max_count": 2,
+        "generate": {
+          "path": "jobs",
+          "body": {
+            "engine": "{{model}}",
+            "input": {
+              "text": "{{prompt}}",
+              "width": "{{width}}",
+              "height": "{{height}}",
+              "samples": "{{n}}"
+            }
+          },
+          "poll": {
+            "path": "jobs/{id}",
+            "id": "job.id",
+            "state": "job.state",
+            "ready": [
+              "done"
+            ],
+            "failed": [
+              "error",
+              "rejected"
+            ],
+            "interval": 3
+          },
+          "result": {
+            "url": "output.images.*.src",
+            "base64": ""
+          }
+        }
+      }
+    },
+    "inline": {
+      "base_url": "http://127.0.0.1:8188/api",
+      "auth": {
+        "type": "none"
+      },
+      "images": {
+        "response_format": "omit",
+        "generate": {
+          "path": "create",
+          "body": {
+            "text": "{{prompt}}",
+            "w": "{{width}}",
+            "h": "{{height}}"
+          },
+          "result": {
+            "url": "",
+            "base64": "items.*.image"
+          }
+        },
+        "edit": {
+          "path": "transform",
+          "transport": "json",
+          "body": {
+            "instruction": "{{prompt}}",
+            "sources": "{{data_uris}}"
+          },
+          "result": {
+            "url": "",
+            "base64": "items.*.image"
+          }
+        }
+      }
+    }
+  }
+}

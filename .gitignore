@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+release/
+*.tsbuildinfo
+*.log
+.env*
+config.json
+config.json.bak
+config.json.lock
+*.sqlite*
+*.part
+art_source/
+.DS_Store
+.vscode/
+.idea/

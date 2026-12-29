@@ -1,0 +1,645 @@
+import { ChevronDown, Clock3, Image, Images, KeyRound, LockKeyhole, Video, Volume2 } from 'lucide-react';
+import { type InputHTMLAttributes, type RefObject, useRef } from 'react';
+import {
+  type Action,
+  acceptsImages,
+  type ImageEncoding,
+  imageField,
+  inputCapacity,
+  isImageArray,
+  maxInputImages,
+} from '../src/core/capabilities.js';
+import { ModelField } from './models.js';
+import {
+  type Auth,
+  actions,
+  type Draft,
+  envName,
+  getOperation,
+  labels,
+  type Op,
+  type Poll,
+  type Profile,
+  routes,
+  toggleAction,
+  updateOperation,
+} from './profile.js';
+
+export const icons = { images: Image, videos: Video, audio: Volume2 };
+export const operationIcon = (a: Action) => (a === 'image_to_image' ? Images : icons[routes[a][0]]);
+type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value'> & {
+  label: string;
+  value?: string | number;
+  set: (value: string) => void;
+  wide?: boolean;
+};
+export function Field({ label, value, set, wide, ...props }: InputProps) {
+  return (
+    <label className={wide ? 'field wide' : 'field'}>
+      <span>{label}</span>
+      <input
+        aria-label={label}
+        spellCheck={false}
+        autoComplete="off"
+        autoCapitalize="off"
+        value={value ?? ''}
+        onChange={(e) => set(e.target.value)}
+        {...props}
+      />
+    </label>
+  );
+}
+function NumberField({
+  label,
+  value,
+  set,
+  min,
+  max,
+  step = 1,
+}: {
+  label: string;
+  value: number;
+  set: (v: number) => void;
+  min: number;
+  max: number;
+  step?: number | 'any';
+}) {
+  return (
+    <Field
+      label={label}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      required
+      value={Number.isFinite(value) ? value : ''}
+      set={(v) => set(v === '' ? Number.NaN : Number(v))}
+    />
+  );
+}
+function Choice<T extends string>({
+  label,
+  value,
+  options,
+  set,
+}: {
+  label: string;
+  value: T;
+  options: Partial<Record<T, string>>;
+  set: (v: T) => void;
+}) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <select aria-label={label} value={value} onChange={(e) => set(e.target.value as T)}>
+        {Object.entries<string | undefined>(options).map(([k, v]) => (
+          <option key={k} value={k}>
+            {v}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+export function Credentials({
+  draft,
+  secret,
+  stored,
+  moved,
+  env,
+  change,
+}: {
+  draft: Draft;
+  secret: RefObject<HTMLInputElement | null>;
+  stored: boolean;
+  moved: boolean;
+  env?: string;
+  change: (v: Auth) => void;
+}) {
+  const auth = draft.profile.auth ?? {};
+  const type = auth.type ?? 'bearer';
+  const useEnv = auth.key_env != null;
+  return (
+    <div className="form-grid credentials">
+      <Choice
+        label="认证方式"
+        value={type}
+        options={{ bearer: 'Bearer Token', header: '自定义请求头', none: '无需认证' }}
+        set={(v) => {
+          if (v === 'none') change({ type: 'none' });
+          else
+            change({
+              type: v,
+              ...(v === 'header' ? { header: auth.header ?? 'X-API-Key' } : {}),
+              ...(useEnv ? { key_env: auth.key_env } : {}),
+            });
+        }}
+      />
+      {type !== 'none' && (
+        <Choice
+          label="凭据来源"
+          value={useEnv ? 'env' : 'store'}
+          options={{ store: '系统凭据库', env: '环境变量' }}
+          set={(v) => change({ ...auth, key_env: v === 'env' ? env || envName(draft.name) : undefined })}
+        />
+      )}
+      {type === 'header' && (
+        <Field
+          label="请求头名称"
+          value={auth.header ?? 'X-API-Key'}
+          placeholder="X-API-Key"
+          maxLength={80}
+          set={(header) => change({ ...auth, header })}
+        />
+      )}
+      {type === 'none' ? (
+        <p className="field-help no-auth">适用于无需 API Key 的接口。</p>
+      ) : useEnv ? (
+        <>
+          <Field
+            label="环境变量名"
+            value={auth.key_env ?? ''}
+            placeholder="MEDIA_API_KEY"
+            wide={type !== 'header'}
+            maxLength={96}
+            set={(key_env) => change({ ...auth, key_env })}
+          />
+          <p className="field-help wide">只填写变量名称。设置变量后，请重启读取它的服务进程。</p>
+        </>
+      ) : (
+        <>
+          <label className={type === 'header' ? 'field' : 'field wide'}>
+            <span>API Key {stored && <small className="saved-key">已保存</small>}</span>
+            <span className="masked-field">
+              <KeyRound size={15} />
+              <input
+                ref={secret}
+                aria-label="API Key"
+                type="password"
+                autoComplete="new-password"
+                spellCheck={false}
+                maxLength={4096}
+                placeholder={stored ? '留空保留，输入新密钥可替换' : '粘贴密钥，也可稍后填写'}
+              />
+            </span>
+          </label>
+          <p className="field-help wide">
+            <LockKeyhole size={13} />
+            {moved
+              ? '名称或地址已改变，原密钥不会迁移。请为新地址填写密钥。'
+              : '密钥仅保存在本机系统凭据库，不写入配置文件。'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+const csv = (value: string) =>
+  value
+    .split(/[,，]/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+function ListField({
+  label,
+  items,
+  set,
+  placeholder,
+}: {
+  label: string;
+  items: string[];
+  set: (v: string[]) => void;
+  placeholder?: string;
+}) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        aria-label={label}
+        defaultValue={items.join(', ')}
+        placeholder={placeholder}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(e) => set(csv(e.target.value))}
+      />
+    </label>
+  );
+}
+function PollFields({ poll, change }: { poll: Poll; change: (v: Partial<Poll>) => void }) {
+  return (
+    <div className="form-grid poll-fields wide">
+      <Field
+        label="轮询路径"
+        value={poll.path}
+        set={(path) => change({ path })}
+        placeholder="jobs/{id}"
+        disabled={poll.routing === 'bfl'}
+      />
+      <NumberField
+        label="轮询间隔（秒）"
+        min={1}
+        max={120}
+        step="any"
+        value={poll.interval ?? 3}
+        set={(interval) => change({ interval })}
+      />
+      <Field label="任务 ID 字段" value={poll.id ?? 'id'} set={(id) => change({ id })} />
+      <Field label="状态字段" value={poll.state ?? 'status'} set={(state) => change({ state })} />
+      <ListField
+        label="成功状态"
+        items={poll.ready ?? ['succeeded', 'completed']}
+        set={(ready) => change({ ready })}
+      />
+      <ListField
+        label="失败状态"
+        items={poll.failed ?? ['failed', 'cancelled', 'canceled', 'error']}
+        set={(failed) => change({ failed })}
+      />
+      <Field
+        label="文件下载路径（选填）"
+        wide
+        value={poll.content_path}
+        set={(v) => change({ content_path: v || undefined })}
+        placeholder="jobs/{id}/content"
+      />
+      <p className="field-help wide">
+        用 {'{id}'} 标记任务号的位置。多个状态用逗号分隔，大小写与服务商返回值保持一致。
+      </p>
+    </div>
+  );
+}
+const uploadFormats = {
+  multipart: '表单上传 · multipart',
+  base64: 'JSON · Base64 单图',
+  data_uri: 'JSON · Data URI 单图',
+  base64_array: 'JSON · Base64 数组',
+  data_uri_array: 'JSON · Data URI 数组',
+} satisfies Record<ImageEncoding | 'multipart', string>;
+
+export function referenceSummary(op: Op) {
+  const count = maxInputImages(op, 'image_to_image');
+  const limit = `最多 ${count} 张参考图`;
+  if (op.transport !== 'multipart' && op.body) return `JSON · 自定义图片模板 · ${limit}`;
+  const field = imageField(op.image_field, op.image_encoding, 1);
+  if (op.image_encoding) return `${uploadFormats[op.image_encoding]} · ${field} · ${limit}`;
+  const many = imageField(op.image_field, undefined, 2);
+  return `multipart · ${field}${count === 1 || many === field ? '' : ` / ${many}`} · ${limit}`;
+}
+function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) => void }) {
+  const format = op.image_encoding ?? 'multipart';
+  const auto = imageField(undefined, op.image_encoding, 1);
+  const single = inputCapacity(op, 'image_to_image') === 1;
+  const countField = !single && (
+    <Choice
+      label="最多参考图数"
+      value={String(op.max_input_images ?? 4)}
+      options={{ '1': '1 张', '2': '2 张', '3': '3 张', '4': '4 张' }}
+      set={(v) => change({ max_input_images: Number(v) })}
+    />
+  );
+  const strength = op.params?.strength;
+  const canSetStrength =
+    !op.body &&
+    (!strength ||
+      (strength.type === 'number' &&
+        strength.min === 0 &&
+        strength.max === 1 &&
+        strength.default !== undefined));
+  const setStrength = (value?: number) => {
+    const params = { ...op.params };
+    if (value === undefined) delete params.strength;
+    else params.strength = { type: 'number', min: 0, max: 1, default: value };
+    change({ params: Object.keys(params).length ? params : undefined });
+  };
+  if (op.body && op.transport !== 'multipart')
+    return (
+      <div className="form-grid reference-fields">
+        {countField}
+        <p className="wide field-help">
+          {single ? '限 1 张参考图。' : ''}参考图按自定义 JSON 模板发送。可在高级 JSON 中调整图片字段。
+        </p>
+      </div>
+    );
+  return (
+    <div className="form-grid reference-fields">
+      {!op.body && (
+        <Choice
+          label="参考图格式"
+          value={format}
+          options={uploadFormats}
+          set={(v: keyof typeof uploadFormats) =>
+            change(
+              v === 'multipart'
+                ? { transport: 'multipart', image_encoding: undefined }
+                : {
+                    transport: 'json',
+                    image_encoding: v,
+                    max_input_images: isImageArray(v) ? op.max_input_images : undefined,
+                  },
+            )
+          }
+        />
+      )}
+      <Field
+        label="参考图字段名"
+        wide={!!op.body}
+        value={op.image_field === 'auto' ? '' : op.image_field}
+        placeholder={op.image_encoding ? `自动 · ${auto}` : '自动 · image / image[]'}
+        maxLength={66}
+        set={(field) => change({ image_field: field || undefined })}
+      />
+      <p className="field-help wide">
+        {single ? '限 1 张参考图。' : ''}
+        {format === 'multipart'
+          ? '留空时单图用 image，多图用 image[]。'
+          : format.startsWith('data_uri')
+            ? '图片数据含 data:image/...;base64, 前缀。'
+            : '仅发送 Base64 数据，不含格式前缀。'}
+      </p>
+      {countField}
+      {canSetStrength && (
+        <label className="check-line strength-control">
+          <input
+            type="checkbox"
+            checked={!!strength}
+            onChange={(e) => setStrength(e.target.checked ? 0.65 : undefined)}
+          />
+          启用重绘强度（strength）
+        </label>
+      )}
+      {canSetStrength && strength?.type === 'number' && (
+        <>
+          <NumberField
+            label="默认重绘强度"
+            min={0}
+            max={1}
+            step="any"
+            value={strength.default ?? 0.65}
+            set={setStrength}
+          />
+          <p className="field-help wide">仅在模型支持 0 至 1 的 strength 参数时启用。生成时可单独调整。</p>
+        </>
+      )}
+    </div>
+  );
+}
+function OperationFields({
+  p,
+  a,
+  op,
+  change,
+}: {
+  p: Profile;
+  a: Action;
+  op: Op;
+  change: (v: Partial<Op>) => void;
+}) {
+  const Icon = operationIcon(a);
+  const lastPoll = useRef<Poll | null>(null);
+  const patchResult = (v: Op['result']) => change({ result: { ...op.result, ...v } });
+  const name = labels[a];
+  const imageInput = acceptsImages(a);
+  return (
+    <section className="operation" aria-label={`${name}参数`}>
+      <div className="operation-top">
+        <strong>
+          <Icon size={15} />
+          {name}
+        </strong>
+        <Field
+          label={`${name}请求路径`}
+          value={op.path}
+          placeholder={routes[a][2]}
+          maxLength={512}
+          set={(path) => change({ path })}
+        />
+        <ModelField
+          target={a}
+          label={`${name}模型`}
+          value={op.model}
+          placeholder={p.model || '沿用默认模型'}
+          set={(model) => change({ model: model || undefined })}
+        />
+      </div>
+      {a === 'image_to_image' && <ReferenceFields op={op} change={change} />}
+      <details className="extra">
+        <summary>
+          <ChevronDown size={15} />
+          {op.poll ? '异步轮询' : '同步返回'} · 请求与结果设置
+        </summary>
+        <div className="form-grid">
+          {a !== 'image_to_image' && !op.image_encoding && (
+            <Choice
+              label="请求格式"
+              value={op.transport ?? 'json'}
+              options={
+                imageInput && !op.body
+                  ? { multipart: '表单上传 · multipart' }
+                  : { json: 'JSON', multipart: '表单上传 · multipart' }
+              }
+              set={(transport) => change({ transport })}
+            />
+          )}
+          <ModelField
+            target={`other-${a}`}
+            label="其他模型 ID"
+            placeholder="多个模型用逗号分隔"
+            value={op.models?.join(', ') ?? ''}
+            set={(text) => {
+              const models = csv(text);
+              change({ models: models.length ? models : undefined });
+            }}
+          />
+          {imageInput && a !== 'image_to_image' && op.transport === 'multipart' && (
+            <Field
+              wide
+              label="图片字段名"
+              value={op.image_field ?? 'auto'}
+              set={(image_field) => change({ image_field })}
+            />
+          )}
+          <Field
+            label="结果 URL 字段"
+            value={op.result?.url ?? 'data.*.url'}
+            set={(url) => patchResult({ url })}
+          />
+          <Field
+            label="结果 Base64 字段"
+            value={op.result?.base64 ?? 'data.*.b64_json'}
+            set={(base64) => patchResult({ base64 })}
+          />
+          <p className="field-help wide">嵌套字段用点号连接，数组用 * 匹配。返回媒体文件时可保留默认值。</p>
+          {op.body && a !== 'image_to_image' && (
+            <p className="field-help wide">
+              此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。
+            </p>
+          )}
+          <label className="check-line wide">
+            <input
+              type="checkbox"
+              checked={!!op.poll}
+              onChange={(e) => {
+                if (op.poll) lastPoll.current = op.poll;
+                change({
+                  poll: e.target.checked ? (lastPoll.current ?? { path: 'jobs/{id}' }) : undefined,
+                });
+              }}
+            />
+            <Clock3 size={15} />
+            异步轮询
+          </label>
+          {op.poll && (
+            <PollFields
+              poll={op.poll}
+              change={(v) => change({ poll: { path: 'jobs/{id}', ...op.poll, ...v } })}
+            />
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draft) => void }) {
+  const { active, profile: p } = draft;
+  const update = (v: Partial<Profile>) => change({ ...draft, profile: { ...p, ...v } });
+  const groups = active.map((a) => routes[a][0]);
+  return (
+    <>
+      <fieldset className="capability-set" aria-label="媒体能力">
+        <legend>
+          媒体能力 <small>可多选</small>
+        </legend>
+        {actions.map((a) => {
+          const Icon = operationIcon(a);
+          return (
+            <button
+              type="button"
+              key={a}
+              aria-pressed={active.includes(a)}
+              onClick={() => change(toggleAction(draft, a))}
+            >
+              <Icon size={14} />
+              {labels[a]}
+            </button>
+          );
+        })}
+      </fieldset>
+      {active.map((a) => {
+        const op = getOperation(p, a);
+        return op ? (
+          <OperationFields
+            key={a}
+            p={p}
+            a={a}
+            op={op}
+            change={(patch) => update(updateOperation(p, a, patch))}
+          />
+        ) : null;
+      })}
+      <details className="extra defaults-extra">
+        <summary>
+          <ChevronDown size={16} />
+          媒体默认值与超时
+        </summary>
+        <div className="form-grid">
+          {groups.includes('images') && (
+            <>
+              <Field
+                label="图片尺寸"
+                value={p.images?.size ?? '1024x1024'}
+                set={(size) => update({ images: { ...p.images, size } })}
+              />
+              <NumberField
+                label="单次最多生成图片数"
+                min={1}
+                max={4}
+                value={p.images?.max_count ?? 1}
+                set={(max_count) => update({ images: { ...p.images, max_count } })}
+              />
+              <Choice
+                label="图片响应格式"
+                value={p.images?.response_format ?? 'url'}
+                options={{
+                  omit: '不指定 · 自动识别',
+                  url: '图片链接 · URL',
+                  b64_json: '图片数据 · Base64',
+                }}
+                set={(response_format) => update({ images: { ...p.images, response_format } })}
+              />
+            </>
+          )}
+          {groups.includes('videos') && (
+            <>
+              {p.videos?.sizes ? (
+                <Choice
+                  label="视频尺寸"
+                  value={p.videos.size ?? '1280x720'}
+                  options={Object.fromEntries(p.videos.sizes.map((v) => [v, v]))}
+                  set={(size) => update({ videos: { ...p.videos, size } })}
+                />
+              ) : (
+                <Field
+                  label="视频尺寸"
+                  value={p.videos?.size ?? '1280x720'}
+                  set={(size) => update({ videos: { ...p.videos, size } })}
+                />
+              )}
+              {p.videos?.durations ? (
+                <Choice
+                  label="视频时长（秒）"
+                  value={String(p.videos.duration ?? 5)}
+                  options={Object.fromEntries(p.videos.durations.map((v) => [v, String(v)]))}
+                  set={(v) => update({ videos: { ...p.videos, duration: Number(v) } })}
+                />
+              ) : (
+                <NumberField
+                  label="视频时长（秒）"
+                  min={0.001}
+                  max={3600}
+                  step="any"
+                  value={p.videos?.duration ?? 5}
+                  set={(duration) => update({ videos: { ...p.videos, duration } })}
+                />
+              )}
+            </>
+          )}
+          {active.includes('speech') && (
+            <>
+              <Field
+                label="音色 ID"
+                value={p.audio?.voice ?? 'default'}
+                set={(voice) => update({ audio: { ...p.audio, voice } })}
+              />
+              <NumberField
+                label="语速"
+                min={0.25}
+                max={4}
+                step="any"
+                value={p.audio?.speed ?? 1}
+                set={(speed) => update({ audio: { ...p.audio, speed } })}
+              />
+            </>
+          )}
+          {(active.includes('audio') || active.includes('music')) && (
+            <NumberField
+              label="音频时长（秒）"
+              min={0.001}
+              max={3600}
+              step="any"
+              value={p.audio?.duration ?? 10}
+              set={(duration) => update({ audio: { ...p.audio, duration } })}
+            />
+          )}
+          <NumberField
+            label="请求超时（秒）"
+            min={10}
+            max={3600}
+            value={p.timeout ?? 660}
+            set={(timeout) => update({ timeout })}
+          />
+        </div>
+      </details>
+    </>
+  );
+}
