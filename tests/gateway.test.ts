@@ -2163,6 +2163,35 @@ describe('long tasks', () => {
     expect((await generate()).isError).toBe(false);
     expect(calls).toHaveLength(1);
   });
+  it('reports shared budget usage without workspace or provider calls', async () => {
+    const { cfg, save, call, generate, push, standard, calls } = await fixture();
+    expect((await call('media_usage')).structuredContent).toEqual({
+      budget: null,
+      daily_used_usd: 0,
+      monthly_used_usd: 0,
+      daily_remaining_usd: null,
+      monthly_remaining_usd: null,
+      profiles: {},
+      daily: expect.any(Array),
+    });
+    const daily = (await call('media_usage')).structuredContent?.daily as unknown[];
+    expect(daily).toHaveLength(7);
+    Object.assign(cfg, { budget: { daily_usd: 0.05, monthly_usd: 1 } });
+    await save();
+    push(standard);
+    await generate();
+    const usage = await call('media_usage');
+    expect(usage.isError).toBe(false);
+    expect(usage.structuredContent).toMatchObject({
+      budget: { daily_usd: 0.05, monthly_usd: 1 },
+      daily_used_usd: 0.03,
+      monthly_used_usd: 0.03,
+      daily_remaining_usd: 0.02,
+      monthly_remaining_usd: 0.97,
+      profiles: { studio: { daily_used_usd: 0.03, monthly_used_usd: 0.03 } },
+    });
+    expect(calls).toHaveLength(1);
+  });
   it('quotes model overrides, explicit unknowns and shared balances without reserving', async () => {
     const { cfg, save, call, generate, push, standard, calls } = await fixture();
     const pre = (model: string) =>

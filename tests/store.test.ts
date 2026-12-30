@@ -49,6 +49,14 @@ describe('protected recovery records and task history', () => {
     }
   });
   beforeEach(() => vi.stubEnv('MEDIA_API_TASK_KEY', randomBytes(32).toString('base64')));
+  it('uses WAL so a read-only connection can read while another writer is open', async () => {
+    const { config, root } = await sandbox();
+    const writer = setup(config);
+    expect(writer.db.prepare('PRAGMA journal_mode').get()).toMatchObject({ journal_mode: 'wal' });
+    writer.record(root, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
+    const reader = setup(config, true);
+    expect(reader.history(root, 10).total).toBe(1);
+  });
   it('repairs old pickup metadata from the protected receipt without losing its deadline', async () => {
     const { root, config } = await sandbox();
     const store = setup(config);

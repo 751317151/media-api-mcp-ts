@@ -115,6 +115,11 @@ export async function selfTest() {
       );
     }
     roots = [a, b];
+    const usage = await first.callTool({ name: 'media_usage', arguments: {} });
+    requireThat(
+      !usage.isError && (usage.structuredContent as Record<string, unknown>)?.daily_remaining_usd === null,
+      'Usage lookup failed.',
+    );
     for (const args of [{}, { project_dir: base }]) {
       const invalid = await first.callTool({
         name: 'media_generate_image',

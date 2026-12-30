@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { acceptsImages, actions, medium } from './core/capabilities.js';
 import { type Config, maxInputImages, resolveModel } from './core/config.js';
 import { fail, IMAGE_LIMIT, requireThat } from './core/errors.js';
+import { localize } from './core/locale.js';
 import { inspectImage, readInputs } from './media/files.js';
 import type { FileInput } from './providers/adapter.js';
 import { inputs } from './tools.js';
@@ -105,10 +106,10 @@ export async function testSubmission(
       ? references.length > 0 && references.length <= capacity
       : references.length === 0,
     capacity === 0
-      ? '当前能力不接收图片。'
+      ? localize('当前能力不接收图片。', 'This capability does not accept images.')
       : capacity === 1
-        ? '当前接口需要 1 张参考图。'
-        : `请选择 1 至 ${capacity} 张参考图。`,
+        ? localize('当前接口需要 1 张参考图。', 'This profile requires exactly 1 reference image.')
+        : localize(`请选择 1 至 ${capacity} 张参考图。`, `Select 1 to ${capacity} reference images.`),
   );
   const files: FileInput[] = [];
   let remaining = IMAGE_LIMIT;

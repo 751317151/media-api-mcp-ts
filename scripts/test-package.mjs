@@ -28,6 +28,8 @@ try {
   );
   const [manifest] = JSON.parse(packed.stdout);
   for (const required of [
+    'LICENSE',
+    'CHANGELOG.md',
     'README.md',
     'README.en.md',
     'docs/config.schema.json',
@@ -50,7 +52,10 @@ try {
       required,
     );
   for (const { path } of manifest.files)
-    assert.match(path, /^(dist\/|examples\/|docs\/|README(?:\.en)?\.md$|package\.json$)/);
+    assert.match(
+      path,
+      /^(dist\/|examples\/|docs\/|LICENSE$|CHANGELOG\.md$|README(?:\.en)?\.md$|package\.json$)/,
+    );
   await run(
     process.execPath,
     [
@@ -83,7 +88,7 @@ try {
   const cli = async (...args) => (await run(process.execPath, [entry, ...args], opts)).stdout.trim();
   assert.equal(await cli('--version'), manifest.version);
   assert.equal(await cli('config-path'), config);
-  assert.match(await cli('self-test'), /PASS .*19 tools.*image-to-image.*workflow restart.*recover_only/);
+  assert.match(await cli('self-test'), /PASS .*20 tools.*image-to-image.*workflow restart.*recover_only/);
   assert.ok(!existsSync(config));
   const generated = JSON.parse(await cli('client-config', 'json'));
   assert.deepEqual(generated.mcpServers.media_api.args, [entry, 'serve']);

@@ -1,9 +1,20 @@
-import { Check, ChevronRight, Network, Plus, Route, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
+import {
+  Check,
+  ChevronRight,
+  Network,
+  Plus,
+  Route,
+  Server,
+  SlidersHorizontal,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog, type ConfirmRequest } from './confirm.js';
 import { importedDraft } from './curl.js';
 import { CurlImport } from './curl-import.js';
 import { Capabilities, Credentials, Field, operationIcon, referenceSummary } from './fields.js';
-import type { Save, State } from './main.js';
+import { tr } from './i18n.js';
 import { ModelCatalog } from './models.js';
 import {
   actions,
@@ -22,13 +33,14 @@ import {
   saveDraft,
   templates,
 } from './profile.js';
+import { type Save, type State, time } from './ui.js';
 
 function RequestPreview({ draft, base }: { draft: Draft; base: string }) {
   return (
-    <section className="panel preview-routes" aria-label="请求预览">
+    <section className="panel preview-routes" aria-label={tr('请求预览')}>
       <h3>
         <Network size={17} />
-        请求预览
+        {tr('请求预览')}
       </h3>
       <div className="endpoint-list">
         {draft.active.map((a) => {
@@ -52,46 +64,50 @@ function RequestPreview({ draft, base }: { draft: Draft; base: string }) {
         })}
       </div>
       <p>
-        {draft.active.length ? '保存时不会向服务商发送请求或上传图片。' : '选择媒体能力后查看请求地址。'}
+        {draft.active.length
+          ? tr('保存时不会向服务商发送请求或上传图片。')
+          : tr('选择媒体能力后查看请求地址。')}
       </p>
     </section>
   );
 }
 function SystemSettings({ value, change }: { value: Document; change: (v: Document) => void }) {
   const moneyFields = [
-    ['per_request_usd', '单次上限（美元）', 0, 100000000, 0.000001],
-    ['daily_usd', '每日上限（美元）', 0, 100000000, 0.000001],
-    ['monthly_usd', '每月上限（美元）', 0, 100000000, 0.000001],
-    ['max_count', '单次最多生成图片', 1, 4, 1],
-    ['max_duration_seconds', '单次时长上限（秒）', 0.001, 3600, 'any'],
+    ['per_request_usd', tr('单次上限（美元）'), 0, 100000000, 0.000001],
+    ['daily_usd', tr('每日上限（美元）'), 0, 100000000, 0.000001],
+    ['monthly_usd', tr('每月上限（美元）'), 0, 100000000, 0.000001],
+    ['max_count', tr('单次最多生成图片'), 1, 4, 1],
+    ['max_duration_seconds', tr('单次时长上限（秒）'), 0.001, 3600, 'any'],
   ] as const;
   return (
     <section className="routing">
-      <h2>系统设置</h2>
-      <p className="field-help">下次调用生效，使用同一配置的所有项目共享这些设置。</p>
+      <h2>{tr('系统设置')}</h2>
+      <p className="field-help">{tr('下次调用生效，使用同一配置的所有项目共享这些设置。')}</p>
       <div className="form-grid">
         <Field
-          label="进程并发数"
+          label={tr('进程并发数')}
           type="number"
           min={1}
           max={32}
-          placeholder="默认 4"
+          placeholder={tr('默认 4')}
           value={value.max_concurrency}
           set={(v) => change({ ...value, max_concurrency: v ? Number(v) : undefined })}
         />
         <Field
-          label="提交历史保留天数"
+          label={tr('提交历史保留天数')}
           type="number"
           min={0}
           max={365}
-          placeholder="默认 30"
+          placeholder={tr('默认 30')}
           value={value.history_days}
           set={(v) => change({ ...value, history_days: v ? Number(v) : undefined })}
         />
         <p className="field-help wide">
-          保存为 0 会清除该配置下所有项目的提交历史和素材关联。项目文件、回执、预算和请求去重记录保留。
+          {tr(
+            '保存为 0 会清除该配置下所有项目的提交历史和素材关联。项目文件、回执、预算和请求去重记录保留。',
+          )}
         </p>
-        <h3 className="wide">共享预算</h3>
+        <h3 className="wide">{tr('共享预算')}</h3>
         {moneyFields.map(([key, label, min, max, step]) => (
           <Field
             key={key}
@@ -100,7 +116,7 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
             min={min}
             max={max}
             step={step}
-            placeholder="不限"
+            placeholder={tr('不限')}
             value={value.budget?.[key]}
             set={(v) => {
               const budget = { ...value.budget };
@@ -111,8 +127,9 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
           />
         ))}
         <p className="field-help wide">
-          金额按 UTC 累计。留空表示不限，0
-          美元仅允许已标为免费的请求。启用金额上限前请先配置各操作或模型的单次估价。失败和取消也可能计费。
+          {tr(
+            '金额按 UTC 累计。留空表示不限，0 美元仅允许已标为免费的请求。启用金额上限前请先配置各操作或模型的单次估价。失败和取消也可能计费。',
+          )}
         </p>
       </div>
     </section>
@@ -121,15 +138,15 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
 function Routing({ value, change }: { value: Document; change: (p: Document) => void }) {
   return (
     <section className="routing">
-      <h2>默认路由</h2>
+      <h2>{tr('默认路由')}</h2>
       <p className="field-help">
-        当 Agent 没有指定接口时，按下面的选择调用。各项能力的设置优先于全局默认。
+        {tr('当 Agent 没有指定接口时，按下面的选择调用。各项能力的设置优先于全局默认。')}
       </p>
       <div className="form-grid">
         <label className="field wide">
-          <span>全局默认接口</span>
+          <span>{tr('全局默认接口')}</span>
           <select
-            aria-label="全局默认接口"
+            aria-label={tr('全局默认接口')}
             value={value.default}
             onChange={(e) => change({ ...value, default: e.target.value })}
           >
@@ -159,7 +176,7 @@ function Routing({ value, change }: { value: Document; change: (p: Document) => 
                   change({ ...value, defaults });
                 }}
               >
-                <option value="">{fallback ? `自动 · ${fallback}` : '由 Agent 指定接口'}</option>
+                <option value="">{fallback ? tr('自动 · {}', fallback) : tr('由 Agent 指定接口')}</option>
                 {names.map((n) => (
                   <option key={n}>{n}</option>
                 ))}
@@ -178,6 +195,7 @@ function initial(doc: Document | null, selected?: string) {
 export function VisualProfiles({
   data,
   save,
+  restore,
   presets,
   dirty,
   onDirty,
@@ -186,6 +204,7 @@ export function VisualProfiles({
 }: {
   data: State;
   save: Save;
+  restore: (revision: string) => Promise<State>;
   presets: Record<string, Profile>;
   dirty: boolean;
   onDirty: (value: boolean) => void;
@@ -198,6 +217,7 @@ export function VisualProfiles({
   const [routing, setRouting] = useState<Document | null>(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [confirm, setConfirm] = useState<ConfirmRequest>();
 
   const [generation, setGeneration] = useState(0);
   const stale = base.revision !== data.revision;
@@ -234,6 +254,20 @@ export function VisualProfiles({
     setBase(next);
     reset(initial(next.config, selection), status);
   }
+  // 从上一份备份恢复配置：成功后用返回状态刷新表单并提示。
+  async function restoreBackup() {
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      const next = await restore(data.revision);
+      load(next, original, tr('已从备份恢复配置。'));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
   function change(d: Draft) {
     setDraft(d);
     onDirty(true);
@@ -241,26 +275,24 @@ export function VisualProfiles({
     setMessage('');
   }
   const update = (patch: Partial<Profile>) => change({ ...draft, profile: { ...p, ...patch } });
-  const mayLeave = () => !dirty || window.confirm('放弃当前表单中未保存的修改？');
+  // 有未保存修改时先弹确认框，确认后再执行会丢失草稿的操作。
+  function guard(action: () => void) {
+    if (!dirty) {
+      action();
+      return;
+    }
+    setConfirm({
+      title: tr('放弃未保存的修改'),
+      message: tr('放弃当前表单中未保存的修改？'),
+      confirmLabel: tr('放弃修改'),
+      onConfirm: action,
+    });
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only reload clean forms after a disk revision changes.
   useEffect(() => {
-    if (!dirty && stale) load(data, original, '已读取更新后的配置。');
+    if (!dirty && stale) load(data, original, tr('已读取更新后的配置。'));
   }, [data, dirty, stale, original]);
-  async function submit(remove = false) {
-    if (saving || stale) return;
-    if (
-      remove &&
-      (!original ||
-        !cfg ||
-        !window.confirm(
-          '删除接口 ' +
-            original +
-            '？' +
-            (profiles.length === 1 ? '最后一份配置会移到 .bak 备份。' : '相关默认路由将重新选择。') +
-            '系统凭据库中的密钥会保留。',
-        ))
-    )
-      return;
+  async function performSubmit(remove: boolean) {
     setMessage('');
     setError('');
     try {
@@ -268,19 +300,9 @@ export function VisualProfiles({
         remove && cfg && original ? removeProfile(cfg, original) : (routing ?? saveDraft(cfg, draft));
       const name = draft.name.trim();
       const value = remove || routing ? '' : (secret.current?.value.trim() ?? '');
-      if (value && !data.credential_input) throw Error('请重启本地控制台以启用系统凭据库写入。');
+      if (value && !data.credential_input) throw Error(tr('请重启本地控制台以启用系统凭据库写入。'));
       if (value && !/^[!-~]{1,4096}$/.test(value))
-        throw Error('API Key 含空格或无效字符，请只粘贴密钥本身。');
-      if (
-        !remove &&
-        !routing &&
-        previous?.auth?.key_env &&
-        previous.auth.key_env === p.auth?.key_env &&
-        moved &&
-        previous.base_url !== effectiveBase &&
-        !window.confirm('基础地址已更改。后续调用将向新地址发送原环境变量对应的密钥，确认更改？')
-      )
-        return;
+        throw Error(tr('API Key 含空格或无效字符，请只粘贴密钥本身。'));
       setSaving(true);
       const updated = await save(
         next,
@@ -290,34 +312,74 @@ export function VisualProfiles({
       );
       const configured = updated.models.some((m) => m.profile === name && m.configured);
       const status = remove
-        ? `已删除 ${original}。`
+        ? tr('已删除 {}。', original)
         : routing
           ? settings
-            ? '系统设置已保存。'
-            : '默认路由已保存。'
-          : '已保存 ' +
-            name +
-            '。' +
-            (configured ? '下次调用即生效。' : '尚未找到凭据，请补充密钥或检查环境变量。');
+            ? tr('系统设置已保存。')
+            : tr('默认路由已保存。')
+          : tr(
+              '已保存 {}。{}',
+              name,
+              configured ? tr('下次调用即生效。') : tr('尚未找到凭据，请补充密钥或检查环境变量。'),
+            );
       load(updated, remove ? undefined : routing ? original : name, status);
     } catch (e) {
       const detail = (e as Error).message;
       setError(
         detail.startsWith('Invalid local configuration')
-          ? `部分参数不符合接口要求。请检查尺寸、时长、请求路径和轮询设置。 ${detail}`
+          ? tr('部分参数不符合接口要求。请检查尺寸、时长、请求路径和轮询设置。 {}', detail)
           : detail,
       );
     } finally {
       setSaving(false);
     }
   }
+  function submit(remove = false) {
+    if (saving || stale) return;
+    if (remove) {
+      if (!original || !cfg) return;
+      setConfirm({
+        title: tr('删除接口'),
+        message: tr(
+          '删除接口 {}？{} {}',
+          original,
+          profiles.length === 1 ? tr('最后一份配置会移到 .bak 备份。') : tr('相关默认路由将重新选择。'),
+          tr('系统凭据库中的密钥会保留。'),
+        ),
+        confirmLabel: tr('删除接口'),
+        onConfirm: () => {
+          void performSubmit(true);
+        },
+      });
+      return;
+    }
+    if (
+      !routing &&
+      previous?.auth?.key_env &&
+      previous.auth.key_env === p.auth?.key_env &&
+      moved &&
+      previous.base_url !== effectiveBase
+    ) {
+      setConfirm({
+        title: tr('更改基础地址'),
+        message: tr('基础地址已更改。后续调用将向新地址发送原环境变量对应的密钥，确认更改？'),
+        confirmLabel: tr('确认更改'),
+        onConfirm: () => {
+          void performSubmit(false);
+        },
+      });
+      return;
+    }
+    void performSubmit(false);
+  }
   function select(next: Draft, route: boolean | 'settings' = false) {
-    if (!mayLeave()) return;
-    reset(next);
-    if (route) setRouting(cfg);
-    setSettings(route === 'settings');
-    if (form.current && form.current.getBoundingClientRect().top < 0)
-      form.current.scrollIntoView({ block: 'start' });
+    guard(() => {
+      reset(next);
+      if (route) setRouting(cfg);
+      setSettings(route === 'settings');
+      if (form.current && form.current.getBoundingClientRect().top < 0)
+        form.current.scrollIntoView({ block: 'start' });
+    });
   }
   return (
     <div className="visual-layout">
@@ -325,7 +387,7 @@ export function VisualProfiles({
         ref={form}
         autoComplete="off"
         className="panel profile-form"
-        aria-label="接口表单"
+        aria-label={tr('接口表单')}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
@@ -376,18 +438,18 @@ export function VisualProfiles({
               <div className="provider-head">
                 <h2>
                   <SlidersHorizontal size={18} />
-                  {original ? '编辑接口' : '添加接口'}
+                  {original ? tr('编辑接口') : tr('添加接口')}
                 </h2>
                 {original ? (
                   <span className={ready ? 'badge good' : 'badge muted'}>
                     <i />
-                    {ready ? '已保存 · 就绪' : '待配置凭据'}
+                    {ready ? tr('已保存 · 就绪') : tr('待配置凭据')}
                   </span>
                 ) : (
                   <label className="template-select">
-                    <span>接口模板</span>
+                    <span>{tr('接口模板')}</span>
                     <select
-                      aria-label="接口模板"
+                      aria-label={tr('接口模板')}
                       value={draft.template}
                       onChange={(e) => {
                         const name = e.target.value;
@@ -406,40 +468,41 @@ export function VisualProfiles({
               {!original && (
                 <CurlImport
                   apply={(item, reference) => {
-                    if (!mayLeave()) return;
-                    reset(importedDraft(item, draft.name, reference));
-                    onDirty(true);
+                    guard(() => {
+                      reset(importedDraft(item, draft.name, reference));
+                      onDirty(true);
+                    });
                   }}
                 />
               )}
               <div className="form-grid connection-grid">
                 <Field
-                  label="接口名称"
+                  label={tr('接口名称')}
                   value={draft.name}
                   set={(name) => change({ ...draft, name })}
                   maxLength={48}
-                  placeholder="如 my_studio"
+                  placeholder={tr('如 my_studio')}
                 />
                 <Field
-                  label="API 基础地址"
+                  label={tr('API 基础地址')}
                   value={p.base_url}
                   set={(base_url) => update({ base_url })}
                   maxLength={2048}
                   placeholder="https://api.example.com/v1"
                 />
                 <Field
-                  label="接口生成并发上限"
+                  label={tr('接口生成并发上限')}
                   type="number"
                   min={1}
                   max={32}
-                  placeholder="沿用进程并发限制"
+                  placeholder={tr('沿用进程并发限制')}
                   value={p.max_concurrency}
                   set={(v) => update({ max_concurrency: v ? Number(v) : undefined })}
                 />
                 <p className="field-help wide">
                   {effectiveBase !== p.base_url.trim()
-                    ? `已识别完整请求路径，基础地址将保存为 ${effectiveBase}`
-                    : '保留版本前缀（如 /v1），下方单独填写各项能力的请求路径。'}
+                    ? tr('已识别完整请求路径，基础地址将保存为 {}', effectiveBase)
+                    : tr('保留版本前缀（如 /v1），下方单独填写各项能力的请求路径。')}
                 </p>
               </div>
               <Credentials
@@ -467,7 +530,7 @@ export function VisualProfiles({
         <div ref={feedback} className="profile-actions">
           {dirty && stale ? (
             <p className="notice error" role="alert">
-              磁盘配置已变化，草稿已保留。请记录所需修改，再还原当前配置。
+              {tr('磁盘配置已变化，草稿已保留。请记录所需修改，再还原当前配置。')}
             </p>
           ) : error ? (
             <p className="notice error" role="alert">
@@ -485,19 +548,25 @@ export function VisualProfiles({
               disabled={saving || stale || (!dirty && !!(original || routing))}
             >
               <Check size={16} />
-              {saving ? '保存中…' : routing ? (settings ? '保存设置' : '保存路由') : '保存接口'}
+              {saving
+                ? tr('保存中…')
+                : routing
+                  ? settings
+                    ? tr('保存设置')
+                    : tr('保存路由')
+                  : tr('保存接口')}
             </button>
             <button
               className="secondary"
               type="button"
               disabled={saving}
               onClick={() => {
-                if (mayLeave()) load(data, original);
+                guard(() => load(data, original));
               }}
             >
-              {stale ? '还原当前配置' : routing || (!original && cfg) ? '取消' : '重置'}
+              {stale ? tr('还原当前配置') : routing || (!original && cfg) ? tr('取消') : tr('重置')}
             </button>
-            {dirty && <small>未保存</small>}
+            {dirty && <small>{tr('未保存')}</small>}
             {original && previous && !routing && (
               <button
                 type="button"
@@ -505,11 +574,11 @@ export function VisualProfiles({
                 disabled={saving || stale || dirty}
                 onClick={() => {
                   const copy = createDraft(cfg, original.slice(0, 40), previous);
-                  reset({ ...copy, template: 'custom' }, '已复制为新草稿。请为新接口单独配置凭据。');
+                  reset({ ...copy, template: 'custom' }, tr('已复制为新草稿。请为新接口单独配置凭据。'));
                   onDirty(true);
                 }}
               >
-                复制接口
+                {tr('复制接口')}
               </button>
             )}
             {original && !routing && (
@@ -520,7 +589,33 @@ export function VisualProfiles({
                 onClick={() => void submit(true)}
               >
                 <Trash2 size={15} />
-                删除接口
+                {tr('删除接口')}
+              </button>
+            )}
+            {data.backup && (
+              <button
+                className="secondary"
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  setConfirm({
+                    title: tr('恢复上一份备份'),
+                    message:
+                      tr(
+                        '备份保存于 {}，大小 {}。恢复后当前配置会保存为新的 .bak 备份。',
+                        time.format(data.backup?.modified ?? Date.now()),
+                        `${((data.backup?.bytes ?? 0) / 1024).toFixed(1)} KB`,
+                      ) + (dirty ? tr('未保存的草稿会被放弃。') : ''),
+                    confirmLabel: tr('恢复备份'),
+                    danger: true,
+                    onConfirm: () => {
+                      void restoreBackup();
+                    },
+                  })
+                }
+              >
+                <Undo2 size={16} />
+                {tr('恢复上一份备份')}
               </button>
             )}
           </div>
@@ -531,7 +626,7 @@ export function VisualProfiles({
           <div className="rail-heading">
             <h3>
               <Server size={17} />
-              已接入接口
+              {tr('已接入接口')}
             </h3>
             <span className="count">{profiles.length}</span>
           </div>
@@ -544,7 +639,7 @@ export function VisualProfiles({
                     type="button"
                     key={name}
                     className="profile-link"
-                    aria-label={`编辑 ${name}`}
+                    aria-label={tr('编辑 {}', name)}
                     aria-pressed={!routing && original === name}
                     disabled={saving}
                     onClick={() => select(editDraft(cfg, name))}
@@ -553,8 +648,8 @@ export function VisualProfiles({
                     <span>
                       <strong>{name}</strong>
                       <small>
-                        {ok ? '就绪' : '待配置凭据'}
-                        {cfg.default === name ? ' · 全局默认' : ''}
+                        {ok ? tr('就绪') : tr('待配置凭据')}
+                        {cfg.default === name ? tr(' · 全局默认') : ''}
                       </small>
                     </span>
                     <ChevronRight size={15} />
@@ -568,7 +663,7 @@ export function VisualProfiles({
                 onClick={() => select(createDraft(cfg))}
               >
                 <Plus size={16} />
-                添加接口
+                {tr('添加接口')}
               </button>
               {profiles.length > 0 && (
                 <button
@@ -579,7 +674,7 @@ export function VisualProfiles({
                   onClick={() => select(initial(cfg, original), true)}
                 >
                   <Route size={15} />
-                  默认路由
+                  {tr('默认路由')}
                   <ChevronRight size={15} />
                 </button>
               )}
@@ -591,21 +686,24 @@ export function VisualProfiles({
                 onClick={() => select(initial(cfg, original), 'settings')}
               >
                 <SlidersHorizontal size={15} />
-                系统设置
+                {tr('系统设置')}
                 <ChevronRight size={15} />
               </button>
             </>
           ) : (
-            <p className="empty-profiles">保存第一个接口后，可在这里切换服务商、编辑配置或添加更多接口。</p>
+            <p className="empty-profiles">
+              {tr('保存第一个接口后，可在这里切换服务商、编辑配置或添加更多接口。')}
+            </p>
           )}
         </section>
         {!routing && <RequestPreview draft={draft} base={effectiveBase} />}
         <details className="file-info">
-          <summary>配置文件位置</summary>
+          <summary>{tr('配置文件位置')}</summary>
           <code>{data.config_path}</code>
-          <p>使用这份配置的工作区会同步生效。</p>
+          <p>{tr('使用这份配置的工作区会同步生效。')}</p>
         </details>
       </aside>
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(undefined)} />
     </div>
   );
 }

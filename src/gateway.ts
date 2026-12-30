@@ -7,10 +7,11 @@ import { type Context, workspace } from './core/workspace.js';
 import { getAsset, listAssets } from './media/catalog.js';
 import type { FileInput } from './providers/adapter.js';
 import { listTasks, readTags, setTags } from './tasks/directory.js';
-import { LimitError } from './tasks/limits.js';
+import { LimitError, usageReport } from './tasks/limits.js';
 import { historyWithAssets, provenance } from './tasks/provenance.js';
 import { Runner, validateRequest } from './tasks/runner.js';
 import { discover, Session, status } from './tasks/session.js';
+import { readStore } from './tasks/store.js';
 import { workflow } from './tasks/workflow.js';
 import { type Arguments, generationTools, inputs, parseTool, type ToolName } from './tools.js';
 
@@ -159,6 +160,13 @@ export class Gateway {
         const result = await status(cfg, config, args, ctx);
         return local(result.info, result.error);
       }
+      if (tool === 'media_usage')
+        return local(
+          readStore(config, (store) => ({
+            budget: cfg.budget ?? null,
+            ...usageReport(cfg.budget, store),
+          })),
+        );
       const root = await workspace(args.project_dir, ctx);
       if (tool === 'media_list_tasks') return local(listTasks(config, root, args));
       if (tool === 'media_history') return local(await historyWithAssets(config, root, cfg, args.limit));

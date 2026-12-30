@@ -92,7 +92,9 @@ export class TaskStore {
     this.db = new DatabaseSync(path, { readOnly, allowExtension: false, timeout: 2500 });
     if (!readOnly)
       this.db.exec(
-        'PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; ' +
+        // MCP、控制台与后台 worker 共享同一数据库：WAL 提升读写并发，NORMAL 降低 fsync 开销。
+        'PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; ' +
+          'PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; ' +
           'CREATE TABLE IF NOT EXISTS receipts (code TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,protected BLOB NOT NULL,owner TEXT,pid INTEGER);' +
           'CREATE INDEX IF NOT EXISTS by_scope ON receipts(scope,expires);' +
           'CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,profile TEXT,action TEXT,status TEXT,requested INTEGER,saved INTEGER DEFAULT 0,estimated_usd REAL);' +

@@ -18,7 +18,7 @@ npm run build
 node dist/cli.js self-test
 ```
 
-自检在临时目录启动一个本地模拟 API 和两个独立的 MCP 进程，检查 19 个工具、工作区隔离和重启恢复。它用恢复后的图片完成一次图生图，验证结果另存、原图不变，还会验证工作流重启后用 `recover_only` 只取回结果，重复取回不会提交下一步，随后继续执行并核对文件。合计四次模拟提交和两次查询。无需配置供应商或提供密钥。成功时看到 `PASS`。
+自检在临时目录启动一个本地模拟 API 和两个独立的 MCP 进程，检查 20 个工具、工作区隔离和重启恢复。它用恢复后的图片完成一次图生图，验证结果另存、原图不变，还会验证工作流重启后用 `recover_only` 只取回结果，重复取回不会提交下一步，随后继续执行并核对文件。合计四次模拟提交和两次查询。无需配置供应商或提供密钥。成功时看到 `PASS`。
 
 如果拿到的是本地 npm 安装包，可以在独立的固定目录中运行 `npm install ./media-api-mcp-ts-0.2.0.tgz`，然后用 `node node_modules/media-api-mcp-ts/dist/cli.js self-test` 验证。下文所有 `node dist/cli.js` 命令相应替换为 `node node_modules/media-api-mcp-ts/dist/cli.js`。安装包包含编译后的服务和控制台，安装依赖时需要 npm 可用。
 
@@ -138,14 +138,34 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 
 将路径替换为已存在的媒体项目绝对路径。macOS 或 Linux 可用 `/Users/me/MyGame` 等。打开终端打印的**完整私有链接**，请勿分享。默认绑定 `127.0.0.1` 随机端口，按 Ctrl+C 退出。控制台与 stdio 可同时使用，不需要保持控制台在线。
 
+控制台提供中英文界面，默认跟随浏览器语言。可用右上角语言按钮切换，或在私有链接的 `#` 之前附加 `?lang=en` 或 `?lang=zh`（例如 `http://127.0.0.1:1234/?lang=en#…`）；选择会保存在浏览器本地存储中。页面发出的本机请求附带 `X-Media-Locale` 请求头，服务端错误提示随之切换；MCP 与 CLI 的输出语言保持不变。右上角主题按钮可在跟随系统、浅色和深色之间切换，选择同样保存在本地存储中。
+
 - **能力总览**可按图片、视频和音频筛选，查看模型、凭据和任务方式。
-- **接口配置**默认进入表单，可切换到高级 JSON。后者可导入已有配置、合并预设和载入占位示例，禁止写入密钥。已有配置的上一版保留在同目录的 `config.json.bak`。检测到外部修改时会保留草稿。
+- **接口配置**默认进入表单，可切换到高级 JSON。后者可导入已有配置、合并预设和载入占位示例，禁止写入密钥。已有配置的上一版保留在同目录的 `config.json.bak`，表单与高级 JSON 都可在二次确认后恢复上一份备份，当前配置会换存为新的备份。检测到外部修改时会保留草稿；表单与 JSON 中的放弃修改、删除接口、更改基础地址和恢复备份等操作都使用页面内确认弹窗。
 - **接口配置 → 测试接口**可测试已保存的图片、视频、语音、音效和音乐能力。只有图生图、图片编辑和图生视频需要参考图。确认后会发送真实请求，可能产生费用，结果写入项目。私有链接末尾加 `/test` 直接打开测试页，旧的 `/studio` 仍可用。
-- **任务与用量**展示当前项目的恢复码、提交次数和可选费用估计。**项目素材**列出最近 120 项符合本服务命名规则的文件，可在本地预览不超过 24 MiB 的图片和不超过 96 MiB 的音视频。图片使用缩略图，音视频播放能力取决于浏览器。
+- **任务与用量**展示当前项目的恢复码、提交次数和可选费用估计，共享预算区按接口拆分今日与本月用量，并用进度条和最近 7 个 UTC 自然日柱状图展示趋势；存在待处理回执时页面只低频请求轻量活动接口，离开页面后暂停。**项目素材**按服务端筛选与分页列出符合本服务命名规则的文件，支持按文件名、类型和标签筛选，并可按最新、文件大小或文件名排序，每批加载 120 项并可继续加载；勾选多项后可批量应用或清除标签。可在本地预览不超过 24 MiB 的图片和不超过 96 MiB 的音视频。图片使用缩略图，音视频支持 HTTP Range 以便拖动播放，播放能力取决于浏览器。预览弹窗可查看生成来源并编辑本地标签。
 
-任务取消和恢复由 Agent 工具执行。表单中的密钥只经受保护的本机接口写入系统凭据库，服务不会向浏览器返回已保存的密钥。
+任务列表中的取消按钮可取消支持取消操作的进行中任务，需二次确认；恢复操作仍由 Agent 工具执行。表单中的密钥只经受保护的本机接口写入系统凭据库，服务不会向浏览器返回已保存的密钥。
 
-## 19 个 MCP 工具
+### WebDAV 配置同步
+
+可以把 `config.json` 同步到支持 WebDAV 的远端存储，在另一台设备继续使用同一份配置。只需设置以下环境变量后重启控制台或执行命令，密码只从环境读取，不会写入配置、同步记录或返回给浏览器：
+
+| 变量 | 说明 |
+| --- | --- |
+| `MEDIA_API_WEBDAV_URL` | 远端根地址，必须为 HTTPS；仅本机回环地址（`127.0.0.1`、`localhost`、`::1`）允许 HTTP。地址不能包含用户名、密码、查询参数或片段 |
+| `MEDIA_API_WEBDAV_USER`、`MEDIA_API_WEBDAV_PASSWORD` | 可选的 Basic 认证凭据，必须同时设置 |
+| `MEDIA_API_WEBDAV_PATH` | 可选的远端文件路径，默认 `media-api-mcp-ts-config.json`；逐段编码，禁止 `.`、`..` 和空段 |
+
+```shell
+node dist/cli.js webdav status
+node dist/cli.js webdav push
+node dist/cli.js webdav pull
+```
+
+控制台配置页底部同样提供“上传到 WebDAV”“从 WebDAV 拉取”和刷新状态按钮。上传前会校验本地配置与修订号；远端已存在时使用 `If-Match`，不存在时使用 `If-None-Match: *`。最近一次成功同步的 ETag 记录在 `config.json.webdav.json`，如果远端已被其他设备修改，普通上传会返回冲突并提示先拉取核对，界面可在确认后强制上传；拉取前会校验远端配置，并把当前配置保留为 `.bak` 备份。请求超时 15 秒，拒绝重定向，认证失败、文件缺失或配置无效都会给出明确提示。
+
+## 20 个 MCP 工具
 
 在控制台的高级 JSON 中，可用 [model_settings 示例](examples/model-settings.json) 给同一接口的不同模型设置尺寸、数量、价格和标签。例如，Agent 可先用 `media_list_models` 查询 `{"capability":"image","tag":"draft"}`，再用 `media_validate_request` 检查选型原因 `selection_reason` 和费用。`enabled` 表示本地启用，`configured` 表示凭据检查通过，`remote_verified:null` 表示未验证远端权限。默认模型停用时需要显式选用其他模型。
 
@@ -170,6 +190,7 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 | `media_get_asset` | `asset_id`、可选 `preview` | 读取已发布素材元数据，图片设 `preview:true` 时附 JPEG 预览 |
 | `media_validate_request` | `tool`、`arguments` | 离线检查一个生成工具的完整参数、模型、凭据、素材和单次预估费用 |
 | `media_history` | 可选 `limit`，默认 20，最多 100 | 本项目提交记录及估计费用 |
+| `media_usage` | 无 | 读取共享预算上限、今日和本月已记录费用及剩余额度，并按接口返回 `profiles` 拆分，无需项目目录，不访问服务商 |
 
 生成工具通用参数有 `project_dir`、`profile`（别名 `provider`）、`model`、`params` 和 `wait`。`params` 仅接受本地配置声明的字段。时间单位为秒，尺寸使用 `宽x高`。模型和能力目录来自本地配置，不访问服务商的计费或模型列表接口。
 
@@ -213,6 +234,7 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 
 - 控制台确认页和 `media_validate_request` 按一次生成 POST 估价。模型的 `cost_usd` 优先，省略时沿用操作默认价，显式 `null` 表示未知，`0` 表示配置为零。预检返回 `estimated_usd`、`price_source`。启用预算时，`budget.daily_remaining_usd` 和 `monthly_remaining_usd` 是按 UTC 计算的共享剩余额度，未设对应上限时为 `null`。仅限制数量或时长无需定价。预检不预留额度，提交前会重新核算。实际费用以服务商账单为准。
 - 在“任务与用量”展开“结果文件”，或调用 `media_history` 查看当前项目的提交记录。每条记录的 `assets` 列出仍可核实的文件。已定价合计为 `estimated_usd`，未知笔数可用 `total - priced` 计算。
+- 调用 `media_usage` 可在不指定项目目录的情况下查询共享预算上限、今日和本月已记录费用及剩余额度，未配置预算时剩余额度为 `null`；返回的 `profiles` 按接口列出各接口的今日与本月用量。`media_status` 在配置了预算时也会返回同样的 `budget` 余额和按接口拆分。
 - 在“项目素材”打开文件，或用 `media_get_asset` 查询 `provenance`。来源可核实时，`history_id` 对应提交记录的 `id`，`inputs` 按原顺序列出直接参考素材。外部上传只标记 `external`，无法再确认的参考素材标记 `unavailable`。旧文件或缺少历史记录时返回 `status: unknown`。
 - 关联按 `history_days` 保留，设为 0 时不新增来源记录。文件版本用本机文件标识、时间和大小核对，无法证明文件内容从未改变。移动、替换或更改文件元数据可能使关联失效。
 - 在控制台保存 `history_days: 0` 会清除该配置下所有项目的提交历史和素材关联。重新开启后，清理前已在运行的任务不会补写这些记录。项目文件、防重记录、预算和有效回执继续保留。直接编辑配置文件时，清理在任务进程读到关闭设置后生效。
@@ -253,7 +275,7 @@ node dist/cli.js serve-http --root "D:/Projects/MyGame" --port 8787
 | 终端能用，Agent 找不到凭据 | 核对进程账户、环境变量转发和 `config-path`。GUI 客户端可能需要重启 |
 | 返回 400 或 422 | 核对模型、地址前缀、请求体、尺寸和时长限制，检查是否应移除 `response_format` |
 | 提交后超时或结果解析失败 | 先查 `media_status` 和供应商任务记录。核对 `poll` 和 `result`，让客户端超时大于配置的 `timeout` |
-| 配置保存冲突 | 保留草稿，刷新后合并外部修改。若程序异常退出，确认所有写入进程已停止后检查同目录的 `.lock` 文件 |
+| 配置保存冲突 | 保留草稿，刷新后合并外部修改。持有进程已退出的陈旧 `.lock` 会在下次保存时自动清理；若锁内进程仍存在或锁文件为空，按提示确认后删除同目录 `.lock` 再重试 |
 | 下载被拒绝 | 必须使用公网 HTTPS 链接，或改用 Base64、二进制响应、固定同源 `content_path` |
 
 ```shell
@@ -264,7 +286,7 @@ npm run test:package
 npm pack
 ```
 
-`check` 包含前后端类型检查、Biome、构建、覆盖率测试及真实 stdio 离线自检。`test:ui` 使用本机 Chromium、Edge 或 Chrome，可通过 `MEDIA_TEST_BROWSER` 指定路径。`test:package` 在临时目录安装本地包并检查 CLI、示例、静态资源和 MCP。`npm pack` 生成本地安装包。更新时重新执行 `npm ci` 和 `npm run build`，然后重连。卸载时移除客户端注册和安装目录，再按需处理用户配置、凭据和任务记录。项目中的媒体文件独立保留。
+`check` 包含前后端类型检查、Biome、构建、配置 Schema 一致性检查、覆盖率测试及真实 stdio 离线自检。`test:ui` 使用本机 Chromium、Edge 或 Chrome，可通过 `MEDIA_TEST_BROWSER` 指定路径。`test:package` 在临时目录安装本地包并检查 CLI、示例、静态资源和 MCP。`npm pack` 生成本地安装包。更新时重新执行 `npm ci` 和 `npm run build`，然后重连。卸载时移除客户端注册和安装目录，再按需处理用户配置、凭据和任务记录。项目中的媒体文件独立保留。
 
 ## 标签、任务恢复和共享限额
 
@@ -278,7 +300,7 @@ npm pack
 - 可独立运行 `node dist/cli.js worker --root "绝对项目路径"`，按 Ctrl+C 停止。加 `--once` 仅处理本轮已到查询时间的任务，等待本轮处理结束后退出。进程只查询和下载已有任务，不提交生成、不取消。关闭 MCP 客户端后需保持该进程运行。重启时使用相同配置、项目和回执凭据。
 - 后台进程启动时读取根级 `max_concurrency`（默认 4）。同一轮中优先处理即将过期的回执，慢请求仍在执行时，空闲位置可处理其他任务。需要串行处理时设为 1，修改后重启后台进程。
 - 可在高级 JSON 根级加入 `"budget":{"per_request_usd":0.1,"daily_usd":2,"monthly_usd":20,"max_count":2,"max_duration_seconds":10}`，各项可单独省略。时长限制适用于视频、音效和音乐，模板无法传递时长时拒绝。语音合成不预测朗读时长。接口内 `"max_concurrency":2` 限制同时进行的生成 POST，超出返回 `profile_busy`，已提交的远端排队任务单独管理。
-- 金额上限按配置文件跨项目共享，按 UTC 自然日和月累计。价格按每次提交的 `cost_usd` 估算，向上取整到百万分之一美元。启用金额限制后，未知价格返回 `price_unknown`，超额返回 `budget_exceeded`。预检只读，实际提交原子预留。尝试发送后即计入估算，超时、失败或取消不会自动退款。仅记录启用金额限额期间的请求，独立于 `history_days`，超过 32 天在后续清理时移除。`media_status` 可查看用量，实际费用以服务商账单为准。
+- 金额上限按配置文件跨项目共享，按 UTC 自然日和月累计。价格按每次提交的 `cost_usd` 估算，向上取整到百万分之一美元。启用金额限制后，未知价格返回 `price_unknown`，超额返回 `budget_exceeded`。预检只读，实际提交原子预留。尝试发送后即计入估算，超时、失败或取消不会自动退款。仅记录启用金额限额期间的请求，独立于 `history_days`，超过 32 天在后续清理时移除。`media_status` 与 `media_usage` 可查看用量，`media_usage` 还会返回按接口汇总和最近 7 个 UTC 自然日的 `daily` 用量，实际费用以服务商账单为准。
 - 控制台“复制接口”从已保存配置创建新草稿。`node dist/cli.js export-profile --profile mengma --write ./copy.json` 仅导出单个接口，排除环境变量绑定和系统凭据。自定义模板中的固定内容、地址和非认证头仍需自行核对。可用 `init --from ./copy.json` 初始化新配置，不会覆盖已有文件。
 
 ## 让 AI 连续生成和复用图片

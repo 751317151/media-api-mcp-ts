@@ -2,6 +2,25 @@
   "name": "media-api-mcp-ts",
   "version": "0.2.0",
   "description": "Local, configurable MCP gateway for images, video, speech, audio and music",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/751317151/media-api-mcp-ts.git"
+  },
+  "bugs": {
+    "url": "https://github.com/751317151/media-api-mcp-ts/issues"
+  },
+  "homepage": "https://github.com/751317151/media-api-mcp-ts#readme",
+  "author": "huah",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "media",
+    "image-generation",
+    "video-generation",
+    "text-to-speech",
+    "console"
+  ],
   "type": "module",
   "bin": {
     "media-api-mcp-ts": "dist/cli.js"
@@ -13,6 +32,7 @@
     "dist",
     "docs",
     "examples",
+    "CHANGELOG.md",
     "README.en.md"
   ],
   "scripts": {
@@ -27,9 +47,10 @@
     "test:coverage": "vitest run --coverage",
     "self-test": "node dist/cli.js self-test",
     "schema": "node dist/cli.js schema --write docs/config.schema.json",
+    "schema:check": "node dist/cli.js schema --write docs/config.schema.json && git diff --exit-code -- docs/config.schema.json",
     "format": "biome format --write src tests web scripts vite.config.ts vitest.config.ts",
     "lint": "biome check src tests web scripts vite.config.ts vitest.config.ts",
-    "check": "npm run typecheck && npm run lint && npm run build && npm run test:coverage && npm run self-test",
+    "check": "npm run typecheck && npm run lint && npm run build && npm run schema:check && npm run test:coverage && npm run self-test",
     "prepack": "npm run build"
   },
   "dependencies": {

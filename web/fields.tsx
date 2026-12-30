@@ -9,6 +9,7 @@ import {
   isImageArray,
   maxInputImages,
 } from '../src/core/capabilities.js';
+import { tr } from './i18n.js';
 import { ModelField } from './models.js';
 import {
   type Auth,
@@ -123,9 +124,13 @@ export function Credentials({
   return (
     <div className="form-grid credentials">
       <Choice
-        label="认证方式"
+        label={tr('认证方式')}
         value={type}
-        options={{ bearer: 'Bearer Token', header: '自定义请求头', none: '无需认证' }}
+        options={{
+          bearer: 'Bearer Token',
+          header: tr('自定义请求头'),
+          none: tr('无需认证'),
+        }}
         set={(v) => {
           if (v === 'none') change({ type: 'none' });
           else
@@ -138,15 +143,18 @@ export function Credentials({
       />
       {type !== 'none' && (
         <Choice
-          label="凭据来源"
+          label={tr('凭据来源')}
           value={useEnv ? 'env' : 'store'}
-          options={{ store: '系统凭据库', env: '环境变量' }}
+          options={{
+            store: tr('系统凭据库'),
+            env: tr('环境变量'),
+          }}
           set={(v) => change({ ...auth, key_env: v === 'env' ? env || envName(draft.name) : undefined })}
         />
       )}
       {type === 'header' && (
         <Field
-          label="请求头名称"
+          label={tr('请求头名称')}
           value={auth.header ?? 'X-API-Key'}
           placeholder="X-API-Key"
           maxLength={80}
@@ -154,23 +162,23 @@ export function Credentials({
         />
       )}
       {type === 'none' ? (
-        <p className="field-help no-auth">适用于无需 API Key 的接口。</p>
+        <p className="field-help no-auth">{tr('适用于无需 API Key 的接口。')}</p>
       ) : useEnv ? (
         <>
           <Field
-            label="环境变量名"
+            label={tr('环境变量名')}
             value={auth.key_env ?? ''}
             placeholder="MEDIA_API_KEY"
             wide={type !== 'header'}
             maxLength={96}
             set={(key_env) => change({ ...auth, key_env })}
           />
-          <p className="field-help wide">只填写变量名称。设置变量后，请重启读取它的服务进程。</p>
+          <p className="field-help wide">{tr('只填写变量名称。设置变量后，请重启读取它的服务进程。')}</p>
         </>
       ) : (
         <>
           <label className={type === 'header' ? 'field' : 'field wide'}>
-            <span>API Key {stored && <small className="saved-key">已保存</small>}</span>
+            <span>API Key {stored && <small className="saved-key">{tr('已保存')}</small>}</span>
             <span className="masked-field">
               <KeyRound size={15} />
               <input
@@ -180,15 +188,15 @@ export function Credentials({
                 autoComplete="new-password"
                 spellCheck={false}
                 maxLength={4096}
-                placeholder={stored ? '留空保留，输入新密钥可替换' : '粘贴密钥，也可稍后填写'}
+                placeholder={stored ? tr('留空保留，输入新密钥可替换') : tr('粘贴密钥，也可稍后填写')}
               />
             </span>
           </label>
           <p className="field-help wide">
             <LockKeyhole size={13} />
             {moved
-              ? '名称或地址已改变，原密钥不会迁移。请为新地址填写密钥。'
-              : '密钥仅保存在本机系统凭据库，不写入配置文件。'}
+              ? tr('名称或地址已改变，原密钥不会迁移。请为新地址填写密钥。')
+              : tr('密钥仅保存在本机系统凭据库，不写入配置文件。')}
           </p>
         </>
       )}
@@ -230,57 +238,68 @@ function PollFields({ poll, change }: { poll: Poll; change: (v: Partial<Poll>) =
   return (
     <div className="form-grid poll-fields wide">
       <Field
-        label="轮询路径"
+        label={tr('轮询路径')}
         value={poll.path}
         set={(path) => change({ path })}
         placeholder="jobs/{id}"
         disabled={poll.routing === 'bfl'}
       />
       <NumberField
-        label="轮询间隔（秒）"
+        label={tr('轮询间隔（秒）')}
         min={1}
         max={120}
         step="any"
         value={poll.interval ?? 3}
         set={(interval) => change({ interval })}
       />
-      <Field label="任务 ID 字段" value={poll.id ?? 'id'} set={(id) => change({ id })} />
-      <Field label="状态字段" value={poll.state ?? 'status'} set={(state) => change({ state })} />
+      <Field label={tr('任务 ID 字段')} value={poll.id ?? 'id'} set={(id) => change({ id })} />
+      <Field label={tr('状态字段')} value={poll.state ?? 'status'} set={(state) => change({ state })} />
       <ListField
-        label="成功状态"
+        label={tr('成功状态')}
         items={poll.ready ?? ['succeeded', 'completed']}
         set={(ready) => change({ ready })}
       />
       <ListField
-        label="失败状态"
+        label={tr('失败状态')}
         items={poll.failed ?? ['failed', 'cancelled', 'canceled', 'error']}
         set={(failed) => change({ failed })}
       />
       <Field
-        label="文件下载路径（选填）"
+        label={tr('文件下载路径（选填）')}
         wide
         value={poll.content_path}
         set={(v) => change({ content_path: v || undefined })}
         placeholder="jobs/{id}/content"
       />
       <p className="field-help wide">
-        用 {'{id}'} 标记任务号的位置。多个状态用逗号分隔，大小写与服务商返回值保持一致。
+        {tr('用 {} 标记任务号的位置。多个状态用逗号分隔，大小写与服务商返回值保持一致。', '{id}')}
       </p>
     </div>
   );
 }
+// 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 const uploadFormats = {
-  multipart: '表单上传 · multipart',
-  base64: 'JSON · Base64 单图',
-  data_uri: 'JSON · Data URI 单图',
-  base64_array: 'JSON · Base64 数组',
-  data_uri_array: 'JSON · Data URI 数组',
+  get multipart() {
+    return tr('表单上传 · multipart');
+  },
+  get base64() {
+    return tr('JSON · Base64 单图');
+  },
+  get data_uri() {
+    return tr('JSON · Data URI 单图');
+  },
+  get base64_array() {
+    return tr('JSON · Base64 数组');
+  },
+  get data_uri_array() {
+    return tr('JSON · Data URI 数组');
+  },
 } satisfies Record<ImageEncoding | 'multipart', string>;
 
 export function referenceSummary(op: Op) {
   const count = maxInputImages(op, 'image_to_image');
-  const limit = `最多 ${count} 张参考图`;
-  if (op.transport !== 'multipart' && op.body) return `JSON · 自定义图片模板 · ${limit}`;
+  const limit = tr('最多 {} 张参考图', count);
+  if (op.transport !== 'multipart' && op.body) return tr('JSON · 自定义图片模板 · {}', limit);
   const field = imageField(op.image_field, op.image_encoding, 1);
   if (op.image_encoding) return `${uploadFormats[op.image_encoding]} · ${field} · ${limit}`;
   const many = imageField(op.image_field, undefined, 2);
@@ -292,9 +311,14 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
   const single = inputCapacity(op, 'image_to_image') === 1;
   const countField = !single && (
     <Choice
-      label="最多参考图数"
+      label={tr('最多参考图数')}
       value={String(op.max_input_images ?? 4)}
-      options={{ '1': '1 张', '2': '2 张', '3': '3 张', '4': '4 张' }}
+      options={{
+        '1': tr('1 张'),
+        '2': tr('2 张'),
+        '3': tr('3 张'),
+        '4': tr('4 张'),
+      }}
       set={(v) => change({ max_input_images: Number(v) })}
     />
   );
@@ -317,7 +341,8 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
       <div className="form-grid reference-fields">
         {countField}
         <p className="wide field-help">
-          {single ? '限 1 张参考图。' : ''}参考图按自定义 JSON 模板发送。可在高级 JSON 中调整图片字段。
+          {single ? tr('限 1 张参考图。') : ''}
+          {tr('参考图按自定义 JSON 模板发送。可在高级 JSON 中调整图片字段。')}
         </p>
       </div>
     );
@@ -325,7 +350,7 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
     <div className="form-grid reference-fields">
       {!op.body && (
         <Choice
-          label="参考图格式"
+          label={tr('参考图格式')}
           value={format}
           options={uploadFormats}
           set={(v: keyof typeof uploadFormats) =>
@@ -342,20 +367,20 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
         />
       )}
       <Field
-        label="参考图字段名"
+        label={tr('参考图字段名')}
         wide={!!op.body}
         value={op.image_field === 'auto' ? '' : op.image_field}
-        placeholder={op.image_encoding ? `自动 · ${auto}` : '自动 · image / image[]'}
+        placeholder={op.image_encoding ? tr('自动 · {}', auto) : tr('自动 · image / image[]')}
         maxLength={66}
         set={(field) => change({ image_field: field || undefined })}
       />
       <p className="field-help wide">
-        {single ? '限 1 张参考图。' : ''}
+        {single ? tr('限 1 张参考图。') : ''}
         {format === 'multipart'
-          ? '留空时单图用 image，多图用 image[]。'
+          ? tr('留空时单图用 image，多图用 image[]。')
           : format.startsWith('data_uri')
-            ? '图片数据含 data:image/...;base64, 前缀。'
-            : '仅发送 Base64 数据，不含格式前缀。'}
+            ? tr('图片数据含 data:image/...;base64, 前缀。')
+            : tr('仅发送 Base64 数据，不含格式前缀。')}
       </p>
       {countField}
       {canSetStrength && (
@@ -365,20 +390,22 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
             checked={!!strength}
             onChange={(e) => setStrength(e.target.checked ? 0.65 : undefined)}
           />
-          启用重绘强度（strength）
+          {tr('启用重绘强度（strength）')}
         </label>
       )}
       {canSetStrength && strength?.type === 'number' && (
         <>
           <NumberField
-            label="默认重绘强度"
+            label={tr('默认重绘强度')}
             min={0}
             max={1}
             step="any"
             value={strength.default ?? 0.65}
             set={setStrength}
           />
-          <p className="field-help wide">仅在模型支持 0 至 1 的 strength 参数时启用。生成时可单独调整。</p>
+          <p className="field-help wide">
+            {tr('仅在模型支持 0 至 1 的 strength 参数时启用。生成时可单独调整。')}
+          </p>
         </>
       )}
     </div>
@@ -401,14 +428,14 @@ function OperationFields({
   const name = labels[a];
   const imageInput = acceptsImages(a);
   return (
-    <section className="operation" aria-label={`${name}参数`}>
+    <section className="operation" aria-label={tr('{}参数', name)}>
       <div className="operation-top">
         <strong>
           <Icon size={15} />
           {name}
         </strong>
         <Field
-          label={`${name}请求路径`}
+          label={tr('{}请求路径', name)}
           value={op.path}
           placeholder={routes[a][2]}
           maxLength={512}
@@ -416,9 +443,9 @@ function OperationFields({
         />
         <ModelField
           target={a}
-          label={`${name}模型`}
+          label={tr('{}模型', name)}
           value={op.model}
-          placeholder={p.model || '沿用默认模型'}
+          placeholder={p.model || tr('沿用默认模型')}
           set={(model) => change({ model: model || undefined })}
         />
       </div>
@@ -426,25 +453,30 @@ function OperationFields({
       <details className="extra">
         <summary>
           <ChevronDown size={15} />
-          {op.poll ? '异步轮询' : '同步返回'} · 请求与结果设置
+          {op.poll ? tr('异步轮询') : tr('同步返回')} {tr('· 请求与结果设置')}
         </summary>
         <div className="form-grid">
           {a !== 'image_to_image' && !op.image_encoding && (
             <Choice
-              label="请求格式"
+              label={tr('请求格式')}
               value={op.transport ?? 'json'}
               options={
                 imageInput && !op.body
-                  ? { multipart: '表单上传 · multipart' }
-                  : { json: 'JSON', multipart: '表单上传 · multipart' }
+                  ? {
+                      multipart: tr('表单上传 · multipart'),
+                    }
+                  : {
+                      json: 'JSON',
+                      multipart: tr('表单上传 · multipart'),
+                    }
               }
               set={(transport) => change({ transport })}
             />
           )}
           <ModelField
             target={`other-${a}`}
-            label="其他模型 ID"
-            placeholder="多个模型用逗号分隔"
+            label={tr('其他模型 ID')}
+            placeholder={tr('多个模型用逗号分隔')}
             value={op.models?.join(', ') ?? ''}
             set={(text) => {
               const models = csv(text);
@@ -454,48 +486,52 @@ function OperationFields({
           {imageInput && a !== 'image_to_image' && op.transport === 'multipart' && (
             <Field
               wide
-              label="图片字段名"
+              label={tr('图片字段名')}
               value={op.image_field ?? 'auto'}
               set={(image_field) => change({ image_field })}
             />
           )}
           <Field
-            label={`${name}单次估价（美元）`}
+            label={tr('{}单次估价（美元）', name)}
             type="number"
             min={0}
             max={100000}
             step="any"
-            placeholder="未知"
+            placeholder={tr('未知')}
             value={op.cost_usd}
             set={(v) => change({ cost_usd: v ? Number(v) : undefined })}
           />
           <Field
-            label="结果 URL 字段"
+            label={tr('结果 URL 字段')}
             value={op.result?.url ?? 'data.*.url'}
             set={(url) => patchResult({ url })}
           />
           <Field
-            label="结果 Base64 字段"
+            label={tr('结果 Base64 字段')}
             value={op.result?.base64 ?? 'data.*.b64_json'}
             set={(base64) => patchResult({ base64 })}
           />
-          <p className="field-help wide">嵌套字段用点号连接，数组用 * 匹配。返回媒体文件时可保留默认值。</p>
+          <p className="field-help wide">
+            {tr('嵌套字段用点号连接，数组用 * 匹配。返回媒体文件时可保留默认值。')}
+          </p>
           <Choice
-            label="生成请求幂等头"
+            label={tr('生成请求幂等头')}
             value={op.idempotency_header ?? ''}
             options={{
-              '': '关闭',
+              '': tr('关闭'),
               'Idempotency-Key': 'Idempotency-Key',
               'X-Idempotency-Key': 'X-Idempotency-Key',
             }}
             set={(value) => change({ idempotency_header: value || undefined })}
           />
           <p className="field-help wide">
-            仅在服务商支持时启用。Agent 提供 request_id 后，首次生成会发送派生键，提交失败不会自动重发。
+            {tr(
+              '仅在服务商支持时启用。Agent 提供 request_id 后，首次生成会发送派生键，提交失败不会自动重发。',
+            )}
           </p>
           {op.body && a !== 'image_to_image' && (
             <p className="field-help wide">
-              此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。
+              {tr('此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。')}
             </p>
           )}
           <label className="check-line wide">
@@ -510,7 +546,7 @@ function OperationFields({
               }}
             />
             <Clock3 size={15} />
-            异步轮询
+            {tr('异步轮询')}
           </label>
           {op.poll && (
             <PollFields
@@ -530,9 +566,9 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
   const groups = active.map((a) => routes[a][0]);
   return (
     <>
-      <fieldset className="capability-set" aria-label="媒体能力">
+      <fieldset className="capability-set" aria-label={tr('媒体能力')}>
         <legend>
-          媒体能力 <small>可多选</small>
+          {tr('媒体能力')} <small>{tr('可多选')}</small>
         </legend>
         {actions.map((a) => {
           const Icon = operationIcon(a);
@@ -564,30 +600,30 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
       <details className="extra defaults-extra">
         <summary>
           <ChevronDown size={16} />
-          媒体默认值与超时
+          {tr('媒体默认值与超时')}
         </summary>
         <div className="form-grid">
           {groups.includes('images') && (
             <>
               <Field
-                label="图片尺寸"
+                label={tr('图片尺寸')}
                 value={p.images?.size ?? '1024x1024'}
                 set={(size) => update({ images: { ...p.images, size } })}
               />
               <NumberField
-                label="单次最多生成图片数"
+                label={tr('单次最多生成图片数')}
                 min={1}
                 max={4}
                 value={p.images?.max_count ?? 1}
                 set={(max_count) => update({ images: { ...p.images, max_count } })}
               />
               <Choice
-                label="图片响应格式"
+                label={tr('图片响应格式')}
                 value={p.images?.response_format ?? 'url'}
                 options={{
-                  omit: '不指定 · 自动识别',
-                  url: '图片链接 · URL',
-                  b64_json: '图片数据 · Base64',
+                  omit: tr('不指定 · 自动识别'),
+                  url: tr('图片链接 · URL'),
+                  b64_json: tr('图片数据 · Base64'),
                 }}
                 set={(response_format) => update(setImageFormat(p, response_format))}
               />
@@ -597,28 +633,28 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
             <>
               {p.videos?.sizes ? (
                 <Choice
-                  label="视频尺寸"
+                  label={tr('视频尺寸')}
                   value={p.videos.size ?? '1280x720'}
                   options={Object.fromEntries(p.videos.sizes.map((v) => [v, v]))}
                   set={(size) => update({ videos: { ...p.videos, size } })}
                 />
               ) : (
                 <Field
-                  label="视频尺寸"
+                  label={tr('视频尺寸')}
                   value={p.videos?.size ?? '1280x720'}
                   set={(size) => update({ videos: { ...p.videos, size } })}
                 />
               )}
               {p.videos?.durations ? (
                 <Choice
-                  label="视频时长（秒）"
+                  label={tr('视频时长（秒）')}
                   value={String(p.videos.duration ?? 5)}
                   options={Object.fromEntries(p.videos.durations.map((v) => [v, String(v)]))}
                   set={(v) => update({ videos: { ...p.videos, duration: Number(v) } })}
                 />
               ) : (
                 <NumberField
-                  label="视频时长（秒）"
+                  label={tr('视频时长（秒）')}
                   min={0.001}
                   max={3600}
                   step="any"
@@ -631,12 +667,12 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
           {active.includes('speech') && (
             <>
               <Field
-                label="音色 ID"
+                label={tr('音色 ID')}
                 value={p.audio?.voice ?? 'default'}
                 set={(voice) => update({ audio: { ...p.audio, voice } })}
               />
               <NumberField
-                label="语速"
+                label={tr('语速')}
                 min={0.25}
                 max={4}
                 step="any"
@@ -647,7 +683,7 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
           )}
           {(active.includes('audio') || active.includes('music')) && (
             <NumberField
-              label="音频时长（秒）"
+              label={tr('音频时长（秒）')}
               min={0.001}
               max={3600}
               step="any"
@@ -656,7 +692,7 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
             />
           )}
           <NumberField
-            label="请求超时（秒）"
+            label={tr('请求超时（秒）')}
             min={10}
             max={3600}
             value={p.timeout ?? 660}

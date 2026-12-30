@@ -12,7 +12,7 @@ import { schema, starter } from '../src/core/config.js';
 import { selfTest } from '../src/self-test.js';
 import { createMcp, httpServer } from '../src/server.js';
 import { toolList } from '../src/tools.js';
-import { sandbox } from './support.js';
+import { davServer, sandbox } from './support.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -122,6 +122,48 @@ describe('CLI', () => {
     );
     expect(await main(['doctor'])).toBe(1);
   });
+  it('rejects unknown commands, missing arguments and non-interactive prompts', async () => {
+    const { config, base } = await sandbox();
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    capture();
+    expect(await main(['bogus'])).toBe(1);
+    expect(await main(['init'])).toBe(1);
+    expect(await main(['init', '--key-store'])).toBe(1);
+    expect(await main(['console'])).toBe(1);
+    expect(await main(['serve-http'])).toBe(1);
+    expect(await main(['export-profile', '--profile', 'studio', '--write', join(base, 'x.json')])).toBe(1);
+    expect(await main(['set-key'])).toBe(1);
+    const bearer = starter('https://example.org/v1', 'one', 'studio', 'bearer');
+    await writeFile(config, JSON.stringify(bearer));
+    expect(await main(['set-key'])).toBe(1);
+  });
+  it('syncs configuration with WebDAV through the webdav command', async () => {
+    const { config } = await sandbox();
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    const { info } = capture();
+    expect(await main(['webdav', 'status'])).toBe(0);
+    expect(JSON.parse(String(info.mock.calls.at(-1)?.[0]))).toEqual({ configured: false });
+    expect(await main(['webdav', 'push'])).toBe(1);
+    expect(await main(['webdav', 'other'])).toBe(1);
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    const dav = await davServer({ path: 'config.json' });
+    vi.stubEnv('MEDIA_API_WEBDAV_URL', dav.url);
+    vi.stubEnv('MEDIA_API_WEBDAV_PATH', 'config.json');
+    expect(await main(['webdav', 'push'])).toBe(0);
+    expect(JSON.parse(dav.state.text ?? '{}')).toEqual(cfg);
+    dav.state.text = JSON.stringify({ ...cfg, history_days: 3 });
+    dav.state.etag = '"remote"';
+    expect(await main(['webdav', 'pull'])).toBe(0);
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({ ...cfg, history_days: 3 });
+    // 远端被其他设备修改后，普通上传失败，--force 才会覆盖远端。
+    dav.state.text = JSON.stringify({ ...cfg, history_days: 9 });
+    dav.state.etag = '"other"';
+    expect(await main(['webdav', 'push'])).toBe(1);
+    expect(JSON.parse(dav.state.text ?? '{}')).toMatchObject({ history_days: 9 });
+    expect(await main(['webdav', 'push', '--force'])).toBe(0);
+    expect(JSON.parse(dav.state.text ?? '{}')).toMatchObject({ history_days: 3 });
+  });
   it('renders configuration for Codex and generic clients and exports schema', async () => {
     const { base, config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);
@@ -209,6 +251,60 @@ describe('actual MCP protocol', () => {
       server.close();
     }
     await expect(httpServer(root, 0, 'weak')).rejects.toThrow();
+  });
+  it('rejects invalid Streamable HTTP methods, content types, JSON and oversized bodies', async () => {
+    const { root, config } = await sandbox();
+    const token = randomBytes(32).toString('hex');
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    await writeFile(config, JSON.stringify(starter('https://example.org', 'model', 'studio', 'none')));
+    const server = await httpServer(root, 0, token);
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error('no address');
+    const url = new URL(`http://127.0.0.1:${addr.port}/mcp`);
+    const headers = { Authorization: `Bearer ${token}` };
+    try {
+      expect((await fetch(url, { method: 'GET', headers })).status).toBe(405);
+      expect(
+        (
+          await fetch(url, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'text/plain' },
+            body: '{}',
+          })
+        ).status,
+      ).toBe(415);
+      expect(
+        (
+          await fetch(url, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: '{',
+          })
+        ).status,
+      ).toBe(400);
+      // 流式发送超过 1 MiB 的请求体，服务端应在解析前返回 413。
+      const oversized = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"pad":"'));
+          controller.enqueue(new Uint8Array(1024 * 1024 + 1).fill(120));
+          controller.enqueue(new TextEncoder().encode('"}'));
+          controller.close();
+        },
+      });
+      expect(
+        (
+          await fetch(url, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: oversized,
+            duplex: 'half',
+          } as RequestInit)
+        ).status,
+      ).toBe(413);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
   // Two cold stdio starts and a real polling interval can exceed 15s under parallel coverage.
   it('runs the packaged offline test over a child stdio process', { timeout: 30000 }, async () => {

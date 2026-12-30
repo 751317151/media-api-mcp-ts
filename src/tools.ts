@@ -182,6 +182,7 @@ export const inputs = {
   media_get_task: z.strictObject({ ...task, ...recovery }),
   media_cancel_task: z.strictObject(task),
   media_history: z.strictObject({ ...project, limit: z.int().min(1).max(100).default(20) }),
+  media_usage: z.strictObject({}),
 };
 export type ToolName = keyof typeof inputs;
 export type Arguments = AssetFilter & {
@@ -242,6 +243,8 @@ const descriptions: Record<ToolName, string> = {
     'Request cancellation only when explicitly authorized and configured. Fees may apply. If pending, wait poll_after_seconds and check the same task or resume its original workflow with recover_only. Do not resubmit.',
   media_history:
     'Read local submission counts, verified output asset IDs and configured cost estimates for this project. Offline. Excludes prompts, provider IDs and secrets.',
+  media_usage:
+    'Read configured shared budget caps, recorded daily/monthly usage with remaining estimates, per-profile totals and the last 7 UTC days (UTC). Offline, no provider calls or workspace required. Actual charges may differ.',
 };
 export const generationTools: Partial<Record<ToolName, Action>> = {
   media_generate_image: 'image',
@@ -256,6 +259,7 @@ export const toolList: Tool[] = (Object.keys(inputs) as ToolName[]).map((name) =
     'media_status',
     'media_list_models',
     'media_history',
+    'media_usage',
     'media_list_assets',
     'media_list_tasks',
     'media_plan_workflow',

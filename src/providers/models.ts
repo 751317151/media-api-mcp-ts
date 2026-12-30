@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { type Config, connectionFields } from '../core/config.js';
 import { authHeaders } from '../core/credentials.js';
 import { fail, MiB, Problem, requireThat } from '../core/errors.js';
+import { localize } from '../core/locale.js';
 import { validName } from '../core/routes.js';
 
 // A connection can be checked before a model or any generation routes exist.
@@ -56,13 +57,36 @@ async function lookupHeaders(input: Lookup, config?: Config) {
 }
 
 function httpError(status: number) {
-  const prefix = `获取模型失败（HTTP ${status}）。`;
-  if (status === 401 || status === 403) return `${prefix}请检查密钥、认证方式和模型列表权限。`;
+  const prefix = localize(`获取模型失败（HTTP ${status}）。`, `Model lookup failed (HTTP ${status}).`);
+  if (status === 401 || status === 403)
+    return (
+      prefix +
+      localize(
+        '请检查密钥、认证方式和模型列表权限。',
+        ' Check the key, authentication method and model-list permissions.',
+      )
+    );
   if (status === 404 || status === 405)
-    return `${prefix}请核对基础地址及版本前缀。若接口不支持 GET /models，可手动填写模型 ID。`;
-  if (status >= 300 && status < 400) return `${prefix}请直接填写最终的 API 基础地址，不支持重定向。`;
-  if (status === 429) return `${prefix}请求过于频繁，请稍后再试。`;
-  return `${prefix}请检查服务商状态或稍后重试。`;
+    return (
+      prefix +
+      localize(
+        '请核对基础地址及版本前缀。若接口不支持 GET /models，可手动填写模型 ID。',
+        ' Check the base URL and version prefix. If the endpoint does not support GET /models, enter the model ID manually.',
+      )
+    );
+  if (status >= 300 && status < 400)
+    return (
+      prefix +
+      localize(
+        '请直接填写最终的 API 基础地址，不支持重定向。',
+        ' Enter the final API base URL directly; redirects are not supported.',
+      )
+    );
+  if (status === 429)
+    return prefix + localize('请求过于频繁，请稍后再试。', ' Too many requests. Try again later.');
+  return (
+    prefix + localize('请检查服务商状态或稍后重试。', ' Check the provider status or try again later.')
+  );
 }
 
 async function readPage(response: Response, budget: { remaining: number }) {

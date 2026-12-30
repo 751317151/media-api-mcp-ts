@@ -1,19 +1,43 @@
 import { useEffect, useState } from 'react';
 import { localRetryDelays, request } from './api.js';
-import type { State } from './main.js';
+import { tr } from './i18n.js';
+import type { State } from './ui.js';
 
+// 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 const labels: Record<string, string> = {
-  preparing: '准备中',
-  waiting: '等待服务商',
-  downloading: '下载中',
-  saving: '保存中',
-  completed: '已保存',
-  recoverable: '可恢复',
-  uncertain: '结果待核对',
-  unknown: '无法确认是否提交',
-  not_submitted: '未提交',
-  cancelled: '已取消',
-  failed: '服务商任务失败',
+  get preparing() {
+    return tr('准备中');
+  },
+  get waiting() {
+    return tr('等待服务商');
+  },
+  get downloading() {
+    return tr('下载中');
+  },
+  get saving() {
+    return tr('保存中');
+  },
+  get completed() {
+    return tr('已保存');
+  },
+  get recoverable() {
+    return tr('可恢复');
+  },
+  get uncertain() {
+    return tr('结果待核对');
+  },
+  get unknown() {
+    return tr('无法确认是否提交');
+  },
+  get not_submitted() {
+    return tr('未提交');
+  },
+  get cancelled() {
+    return tr('已取消');
+  },
+  get failed() {
+    return tr('服务商任务失败');
+  },
 };
 type Status = {
   phase: string;
@@ -23,7 +47,7 @@ type Status = {
   assets?: { asset_id: string; relative_path: string }[];
   receipts?: State['tasks'];
 };
-const seconds = (ms: number) => `${Math.floor(ms / 1000)} 秒`;
+const seconds = (ms: number) => tr('{} 秒', Math.floor(ms / 1000));
 
 export function useSubmission(data: State | undefined, visible: boolean) {
   const key = data?.request_scope ? `media-test-${data.request_scope}` : '';
@@ -138,7 +162,7 @@ export function SubmissionPanel({
     <>
       {activity && others.length > 0 && (
         <section className="panel submission">
-          <h2>项目中的活动请求</h2>
+          <h2>{tr('项目中的活动请求')}</h2>
           {others.map((row) => (
             <p key={row.id}>
               <code>{row.id.slice(0, 8)}</code> · {labels[row.phase]} · {seconds(row.elapsed_ms)}
@@ -147,35 +171,37 @@ export function SubmissionPanel({
         </section>
       )}
       {(id || s) && (
-        <section aria-label="最近一次测试" className="panel submission">
+        <section aria-label={tr('最近一次测试')} className="panel submission">
           <div className="section-head">
-            <h2>最近一次测试</h2>
+            <h2>{tr('最近一次测试')}</h2>
             {id && (
               <button type="button" className="secondary" onClick={refresh}>
-                查询本地状态
+                {tr('查询本地状态')}
               </button>
             )}
           </div>
           {id && (
             <small>
-              请求 ID　<code>{id}</code>
+              {tr('请求 ID')} <code>{id}</code>
             </small>
           )}
           {error ? (
-            <p>无法查询本地记录，请检查控制台连接并核对服务商记录，避免重复提交。</p>
+            <p>{tr('无法查询本地记录，请检查控制台连接并核对服务商记录，避免重复提交。')}</p>
           ) : (
             s && (
               <>
                 <p>
                   <strong>{labels[s.phase]}</strong>
                   {s.elapsed_ms != null && ` · ${seconds(s.elapsed_ms)}`}
-                  {s.next_action === 'wait' && ' · 请勿重复提交'}
+                  {s.next_action === 'wait' && tr(' · 请勿重复提交')}
                 </p>
-                {s.phase === 'recoverable' && <p>请使用以下回执取回结果，无需重新生成。</p>}
+                {s.phase === 'recoverable' && <p>{tr('请使用以下回执取回结果，无需重新生成。')}</p>}
                 {s.next_action === 'check_provider_history' && (
-                  <p>请核对服务商账单和项目素材，未查到结果也可能已收费。</p>
+                  <p>{tr('请核对服务商账单和项目素材，未查到结果也可能已收费。')}</p>
                 )}
-                {s.next_action === 'check_files' && <p>部分文件无法从历史记录确认，请查看项目素材。</p>}
+                {s.next_action === 'check_files' && (
+                  <p>{tr('部分文件无法从历史记录确认，请查看项目素材。')}</p>
+                )}
                 {s.assets?.map((a) => (
                   <p key={a.asset_id}>
                     {a.relative_path}
@@ -185,10 +211,10 @@ export function SubmissionPanel({
                 ))}
                 {s.receipts?.map((r) => (
                   <p key={r.task_id}>
-                    {r.content_pending && r.status === 'pending' && '已生成，待取件 · '}
-                    {r.status === 'in_use' ? '处理中' : r.resume_with} · <code>{r.task_id}</code>
-                    {r.next_poll_at && ` · 最早查询 ${new Date(r.next_poll_at).toLocaleString()}`} · 到期{' '}
-                    {new Date(r.expires).toLocaleString()}
+                    {r.content_pending && r.status === 'pending' && `${tr('已生成，待取件')} · `}
+                    {r.status === 'in_use' ? tr('处理中') : r.resume_with} · <code>{r.task_id}</code>
+                    {r.next_poll_at && tr(' · 最早查询 {}', new Date(r.next_poll_at).toLocaleString())}{' '}
+                    {tr('· 到期 {}', new Date(r.expires).toLocaleString())}
                   </p>
                 ))}
               </>

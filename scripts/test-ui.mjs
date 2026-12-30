@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,18 +14,9 @@ import sharp from 'sharp';
 import { build } from 'vite';
 import { consoleServer } from '../dist/console.js';
 import { TaskStore } from '../dist/tasks/store.js';
+import { confirmHelpers, createDavMock, findBrowser } from './ui-support.mjs';
 
-const candidates = [
-  process.env.MEDIA_TEST_BROWSER,
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  chromium.executablePath(),
-];
-const executablePath = candidates.find((p) => p && existsSync(p));
-assert.ok(executablePath, 'Set MEDIA_TEST_BROWSER to a Chromium executable.');
+const executablePath = findBrowser();
 const base = await realpath(await mkdtemp(join(tmpdir(), 'media-console-check-')));
 const root = join(base, 'Studio 项目');
 const config = join(base, 'settings', 'config.json');
@@ -40,6 +31,9 @@ let catalogMode = 'normal';
 const pendingModels = Promise.withResolvers();
 const slowUpload = Promise.withResolvers();
 const finishUpload = Promise.withResolvers();
+// 本地模拟 WebDAV：供控制台推送/拉取与冲突处理界面测试使用。
+const dav = createDavMock();
+const davState = dav.state;
 const provider = createServer(async (req, res) => {
   calls.push(`${req.method} ${req.url}`);
   if (req.headers['x-ui-test'] !== dummy) return res.writeHead(403).end();
@@ -102,6 +96,9 @@ try {
     provider.once('error', reject);
     provider.listen(0, '127.0.0.1', resolve);
   });
+  await dav.listen();
+  process.env.MEDIA_API_WEBDAV_URL = `http://127.0.0.1:${dav.server.address().port}`;
+  process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';
   mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
   const page = await browser.newPage({ viewport: { width: 1366, height: 940 } });
@@ -115,6 +112,7 @@ try {
     return route.abort();
   });
   const button = (name) => page.getByRole('button', { name, exact: true });
+  const { confirmBox, answerConfirm } = confirmHelpers(page);
   const openStudio = async () => {
     await button('接口配置').click();
     await button('测试接口').click();
@@ -179,12 +177,12 @@ try {
   await capture('curl-preview');
   await page.setViewportSize({ width: 375, height: 812 });
   await capture('curl-preview-mobile');
-  page.once('dialog', (d) => d.dismiss());
   await button('填入表单').click();
+  await answerConfirm('放弃修改', false);
   assert.equal(await field('默认模型 ID').inputValue(), 'keep-me');
   assert.equal(await field('API Key').inputValue(), 'temporary');
-  page.once('dialog', (d) => d.accept());
   await button('填入表单').click();
+  await answerConfirm('放弃修改');
   assert.equal(await field('默认模型 ID').inputValue(), 'demo-image');
   assert.equal(await field('API 基础地址').inputValue(), 'https://api.example.test/v1');
   assert.equal(await field('API Key').inputValue(), '');
@@ -195,8 +193,8 @@ try {
   assert.deepEqual(calls, []);
   await capture('curl-applied-mobile');
   await page.setViewportSize({ width: 1366, height: 940 });
-  page.once('dialog', (d) => d.accept());
   await button('重置').click();
+  await answerConfirm('放弃修改');
   await template.selectOption('gemini');
   assert.match(await field('API 基础地址').inputValue(), /googleapis/);
   assert.equal(await field('最多参考图数').inputValue(), '4');
@@ -204,11 +202,10 @@ try {
   await page.getByText('JSON · 自定义图片模板 · 最多 2 张参考图', { exact: true }).waitFor();
   assert.equal(await field('请求头名称').inputValue(), 'x-goog-api-key');
   assert.equal(await field('API Key').getAttribute('type'), 'password');
-  page.once('dialog', (d) => {
-    assert.match(d.message(), /未保存/);
-    return d.accept();
-  });
   await template.selectOption('custom');
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /未保存/);
+  await answerConfirm('放弃修改');
   assert.equal(await template.inputValue(), 'custom');
   await field('接口名称').fill('my_api');
   await field('默认模型 ID').fill('image-pro');
@@ -259,8 +256,8 @@ try {
   await button('能力总览').click();
   await button('接口配置').click();
   assert.equal(await field('默认模型 ID').inputValue(), 'pending');
-  page.once('dialog', (d) => d.dismiss());
   await button('高级 JSON').click();
+  await answerConfirm('放弃草稿并切换', false);
   assert.equal(await field('默认模型 ID').inputValue(), 'pending');
   const externalForm = { ...both, history_days: 16 };
   await writeFile(config, JSON.stringify(externalForm));
@@ -269,15 +266,15 @@ try {
   assert.deepEqual(await readConfig(), externalForm);
   await button('刷新工作区').click();
   await page.getByText('草稿已保留', { exact: false }).waitFor();
-  page.once('dialog', (d) => d.accept());
   await button('还原当前配置').click();
+  await answerConfirm('放弃修改');
   await button('编辑 runway').click();
-  page.once('dialog', (d) => d.accept());
   await button('删除接口').click();
+  await answerConfirm('删除接口');
   await page.getByText('已删除 runway', { exact: false }).waitFor();
   assert.deepEqual(Object.keys((await readConfig()).profiles), ['my_api']);
-  page.once('dialog', (d) => d.accept());
   await button('删除接口').click();
+  await answerConfirm('删除接口');
   await page.getByText('已删除 my_api', { exact: false }).waitFor();
   assert.ok(!existsSync(config));
   await button('高级 JSON').click();
@@ -296,8 +293,8 @@ try {
   await page.getByRole('alert').filter({ hasText: '已存在' }).waitFor();
   assert.deepEqual(JSON.parse(await editor.inputValue()), combined);
   assert.ok(!existsSync(config));
-  page.once('dialog', (modal) => modal.accept());
   await button('载入示例').click();
+  await answerConfirm('载入示例');
   const example = JSON.parse(await editor.inputValue());
   await editor.fill('{');
   await button('校验并保存').click();
@@ -323,6 +320,8 @@ try {
   const draft = { ...example, history_days: 8 };
   await editor.fill(JSON.stringify(draft));
   await button('测试接口').click();
+  // 测试界面按需加载，先等待能力选择框出现再统计选项。
+  await field('测试能力').waitFor();
   assert.equal(await field('测试能力').locator('option').count(), 8);
   for (const a of ['image', 'edit', 'image_video', 'video', 'speech', 'music', 'audio']) {
     await field('测试能力').selectOption(a);
@@ -343,13 +342,62 @@ try {
   await button('刷新工作区').click();
   await page.getByText('草稿已保留', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(await editor.inputValue()), draft);
-  page.once('dialog', (modal) => modal.accept());
   await button('还原当前配置').click();
+  await answerConfirm('还原当前配置');
   assert.deepEqual(JSON.parse(await editor.inputValue()), external);
   await editor.fill(JSON.stringify(draft));
   await button('校验并保存').click();
   await page.getByText('配置已保存。', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), external);
+  // 备份恢复：把上一份备份换回当前配置，当前配置保存为新的 .bak，并可再次恢复。
+  const waitEditorJson = (expected) =>
+    page.waitForFunction((want) => {
+      const area = document.querySelector('#config-json');
+      try {
+        return !!area && JSON.stringify(JSON.parse(area.value)) === want;
+      } catch {
+        return false;
+      }
+    }, JSON.stringify(expected));
+  await button('恢复上一份备份').click();
+  await answerConfirm('恢复备份');
+  await waitEditorJson(external);
+  await page.getByText('已从备份恢复配置。', { exact: true }).waitFor();
+  assert.deepEqual(await readConfig(), external);
+  assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), draft);
+  await button('恢复上一份备份').click();
+  await answerConfirm('恢复备份');
+  await waitEditorJson(draft);
+  assert.deepEqual(await readConfig(), draft);
+  assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), external);
+  // WebDAV 同步：上传、远端冲突确认强制上传、拉取覆盖本地并保留 .bak。
+  const davTarget = `http://127.0.0.1:${dav.server.address().port}/ui-config.json`;
+  await page.getByText(davTarget, { exact: true }).waitFor();
+  await page.getByText('远端还没有配置文件。', { exact: false }).waitFor();
+  await button('上传到 WebDAV').click();
+  await answerConfirm('上传');
+  await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
+  assert.deepEqual(JSON.parse(davState.text), draft);
+  await page.getByText('已与远端同步。', { exact: false }).waitFor();
+  const remoteConfig = { ...example, history_days: 31 };
+  davState.text = JSON.stringify(remoteConfig);
+  davState.etag = '"ui-remote"';
+  await button('上传到 WebDAV').click();
+  await answerConfirm('上传');
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /其他设备修改/);
+  await answerConfirm('强制上传');
+  await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
+  assert.deepEqual(JSON.parse(davState.text), draft);
+  davState.text = JSON.stringify(remoteConfig);
+  davState.etag = '"ui-remote-2"';
+  await button('从 WebDAV 拉取').click();
+  await answerConfirm('拉取');
+  await page.getByText('已从 WebDAV 拉取配置。', { exact: true }).waitFor();
+  await waitEditorJson(remoteConfig);
+  assert.deepEqual(await readConfig(), remoteConfig);
+  assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), draft);
+  await page.getByText('已与远端同步。', { exact: false }).waitFor();
   const output = join(root, 'art_source', 'images');
   await mkdir(output, { recursive: true });
   const name = referenceName;
@@ -749,7 +797,7 @@ try {
   assert.equal(await running.locator('code').first().innerText(), requestId);
   assert.ok(!page.url().includes(requestId));
   // A failed activity refresh must not leave receipts and history stale after the panel recovers.
-  await page.route('**/api/state', (route) => route.abort('failed'), { times: 1 });
+  await page.route('**/api/activity', (route) => route.abort('failed'), { times: 1 });
   finishUpload.resolve();
   await running.getByText('已保存', { exact: true }).waitFor();
   assert.match(await running.innerText(), /\.png/);
@@ -762,14 +810,74 @@ try {
     state: 'attached',
     timeout: 10000,
   });
+  // 追加超过一页的素材，验证分批加载（首屏 120 项，加载更多后显示全部）。
+  const filler = await readFile(join(output, name));
+  const fillerTime = new Date('2026-12-01T00:00:00Z');
+  await Promise.all(
+    Array.from({ length: 121 }, async (_, i) => {
+      const file = join(output, `20261227${String(i).padStart(6, '0')}-aabbccdd-aaa-1.png`);
+      await writeFile(file, filler);
+      await utimes(file, fillerTime, fillerTime);
+    }),
+  );
   await button('项目素材').click();
+  await page.getByText(savedName, { exact: true }).waitFor();
+  assert.equal(await page.locator('.asset-row').count(), 120);
+  await button('加载更多').click();
+  await page.waitForFunction(() => !document.querySelector('.library-more'));
+  assert.ok((await page.locator('.asset-row').count()) > 120);
   await page.getByText(savedName, { exact: true }).click();
   const sourcePanel = page.getByRole('region', { name: '生成来源' });
   await sourcePanel.getByText('外部上传').waitFor();
   assert.match(await sourcePanel.innerText(), /image-photo-v3/);
   assert.ok(!(await sourcePanel.innerText()).includes('slow upload'));
   await capture('asset-origin-mobile');
+  // 在素材预览弹窗中编辑本地标签，保存后列表同步显示。
+  await page.locator('.tag-editor input').fill('界面标签, 选片');
+  await button('保存标签').click();
+  await page.getByText('标签已保存。', { exact: true }).waitFor();
   await button('关闭预览').click();
+  await page.getByText('界面标签 · 选片', { exact: true }).waitFor();
+  // 素材库筛选与排序：按标签、类型、文件名过滤，支持排序与空结果提示。
+  const filters = page.locator('.library-filters');
+  await filters.getByLabel('素材标签', { exact: true }).selectOption('选片');
+  assert.equal(await page.locator('.asset-row').count(), 2);
+  await page.locator('.asset-row').filter({ hasText: savedName }).waitFor();
+  await filters.getByLabel('素材标签', { exact: true }).selectOption('');
+  assert.ok((await page.locator('.asset-row').count()) > 1);
+  await filters.getByLabel('素材类型', { exact: true }).selectOption('audio');
+  await page.getByText('没有符合筛选条件的素材。', { exact: true }).waitFor();
+  await filters.getByLabel('素材类型', { exact: true }).selectOption('');
+  await filters.getByPlaceholder('按文件名筛选').fill('no-such-asset');
+  await page.getByText('没有符合筛选条件的素材。', { exact: true }).waitFor();
+  await filters.getByPlaceholder('按文件名筛选').fill('');
+  await filters.getByLabel('排序方式', { exact: true }).selectOption('name');
+  const assetNames = await page.locator('.asset-row strong').allInnerTexts();
+  assert.deepEqual(assetNames, [...assetNames].sort());
+  await filters.getByLabel('排序方式', { exact: true }).selectOption('newest');
+  // 批量标签：勾选多个素材后统一应用、清除与取消选择。
+  await page.getByLabel(`选择 ${savedName}`, { exact: true }).check();
+  await page.getByLabel(`选择 ${name}`, { exact: true }).check();
+  await page.getByText('已选择 2 项', { exact: true }).waitFor();
+  await page.locator('.batch-tags .field input').fill('批量, 精选');
+  await button('应用标签').click();
+  await page.getByText('已更新 2 项素材标签。', { exact: true }).waitFor();
+  await page
+    .locator('.asset-row')
+    .filter({ hasText: savedName })
+    .filter({ hasText: '批量 · 精选' })
+    .waitFor();
+  await page.getByLabel(`选择 ${savedName}`, { exact: true }).check();
+  await page.getByLabel(`选择 ${name}`, { exact: true }).check();
+  await button('清除所选标签').click();
+  await page.getByText('已清除 2 项素材标签。', { exact: true }).waitFor();
+  assert.equal(
+    await page.locator('.asset-row').filter({ hasText: savedName }).filter({ hasText: '批量' }).count(),
+    0,
+  );
+  await page.getByLabel(`选择 ${savedName}`, { exact: true }).check();
+  await button('取消选择').click();
+  await page.getByText('已选择 0 项', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1290, height: 900 });
   await button('能力总览').click();
   await page
@@ -891,6 +999,22 @@ try {
   assert.match(await receipts.innerText(), /已生成，待取件/);
   assert.doesNotMatch(await receipts.innerText(), /65%/);
   await field('筛选任务').selectOption('all');
+  // 取消任务按钮：二次确认、返回以及请求体校验（接口由路由桩返回，不触发真实请求）。
+  let cancelledTask;
+  await page.route('**/api/cancel', async (route) => {
+    cancelledTask = route.request().postDataJSON();
+    await route.fulfill({ json: { status: 'cancelled' } });
+  });
+  const firstTask = taskRows.first();
+  await firstTask.getByRole('button', { name: '取消任务' }).click();
+  await firstTask.getByRole('button', { name: '确认取消' }).waitFor();
+  await firstTask.getByRole('button', { name: '返回' }).click();
+  await firstTask.getByRole('button', { name: '取消任务' }).waitFor();
+  await firstTask.getByRole('button', { name: '取消任务' }).click();
+  await firstTask.getByRole('button', { name: '确认取消' }).click();
+  await page.getByText('已发送取消请求，请核对任务状态和服务商账单。').waitFor();
+  assert.match(cancelledTask.task_id, /^[a-f0-9]{32}$/);
+  await page.unroute('**/api/cancel');
   await page.setViewportSize({ width: 1290, height: 900 });
   await capture('budget');
   await page.setViewportSize({ width: 375, height: 812 });
@@ -915,8 +1039,8 @@ try {
   assert.equal(await field('接口名称').inputValue(), 'form_bridge_2');
   assert.equal(await field('API Key').inputValue(), '');
   assert.deepEqual(await readConfig(), overrides);
-  page.once('dialog', (d) => d.accept());
   await button('高级 JSON').click();
+  await answerConfirm('放弃草稿并切换');
   const missing = {
     version: 2,
     default: 'mengma',
@@ -930,20 +1054,49 @@ try {
   };
   await field('接口配置 JSON').fill(JSON.stringify(missing));
   await field('服务商预设').selectOption('mengma');
-  page.once('dialog', (d) => d.accept());
   await button('预览预设更新').click();
+  await answerConfirm('填入草稿');
   const updatedDraft = JSON.parse(await field('接口配置 JSON').inputValue());
   assert.equal(updatedDraft.profiles.mengma.images.from_image.transport, 'multipart');
   assert.equal(updatedDraft.profiles.mengma.images.generate.path, 'custom');
   assert.deepEqual(updatedDraft.profiles.mengma.auth, { type: 'none' });
   assert.deepEqual(await readConfig(), overrides);
   assert.equal(calls.length, before);
+  // 界面语言切换：英文文案生效、写入本地存储并在刷新后保持，且可切回中文。
+  await button('切换界面语言').click();
+  await page.getByRole('heading', { name: 'Profile configuration', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+  assert.equal(await page.title(), 'Media API MCP · Local console');
+  assert.equal(await page.evaluate(() => localStorage.getItem('media-console-locale')), 'en');
+  await page.reload();
+  await page.getByRole('heading', { name: 'Media capability overview', exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole('navigation').getByRole('button').first().innerText(),
+    'Capability overview',
+  );
+  await page.getByRole('button', { name: 'Switch interface language' }).click();
+  await page.getByRole('heading', { name: '媒体能力总览', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('media-console-locale')), 'zh');
+  // 主题切换：依次在跟随系统、浅色和深色之间切换，写入本地存储并在刷新后保持。
+  await page.getByRole('button', { name: '切换主题' }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+  assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'light');
+  await page.getByRole('button', { name: '切换主题' }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'dark');
+  await capture('theme-dark');
+  await page.reload();
+  await page.getByRole('heading', { name: '媒体能力总览', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await page.getByRole('button', { name: '切换主题' }).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'system');
   assert.deepEqual(errors, []);
   console.log(
-    'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | single upload across reloads | model selection | routing + polling | local mock | configuration and conflicts | desktop + mobile',
+    'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | single upload across reloads | model selection | routing + polling | local mock | configuration and conflicts | WebDAV sync | backup restore | library paging and batch tags | desktop + mobile',
   );
 } finally {
   finishUpload.resolve();
+  dav.close();
   provider.closeAllConnections();
   provider.close();
   await browser?.close();

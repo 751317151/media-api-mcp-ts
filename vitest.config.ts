@@ -4,9 +4,9 @@ export default defineConfig({
     testTimeout: 15000,
     coverage: {
       provider: 'v8',
-      include: ['src/**/*.ts', 'web/profile.ts', 'web/curl.ts'],
+      include: ['src/**/*.ts', 'web/profile.ts', 'web/curl.ts', 'web/i18n.ts', 'web/theme.ts'],
       reporter: ['text', 'html', 'json-summary'],
-      thresholds: { lines: 80, statements: 80, branches: 80, functions: 80 },
+      thresholds: { lines: 90, statements: 90, branches: 90, functions: 90 },
     },
   },
 });

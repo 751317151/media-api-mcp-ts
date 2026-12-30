@@ -38,6 +38,9 @@ import { quoteRequest, reserveLimits } from './limits.js';
 import { expectedOutput, mediaLimit, recordFor, type Session, ttl } from './session.js';
 import type { Claim } from './store.js';
 
+// 下载恢复的总超时（毫秒）。与服务商生成请求的 timeout 分开，避免下载大文件被误判超时。
+const DOWNLOAD_TIMEOUT_MS = 480_000;
+
 export function generationTarget(cfg: Config, action: Action, args: Arguments, count?: number) {
   const t = resolveModel(cfg, action, args);
   validateReferenceCount(t, count ?? args.images?.length ?? (args.image ? 1 : 0));
@@ -416,7 +419,7 @@ export class Runner {
         this.session,
         claim,
         args.preview ?? true,
-        AbortSignal.any([signal, AbortSignal.timeout(480000)]),
+        AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]),
         this.network,
       );
     }

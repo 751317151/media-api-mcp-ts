@@ -30,6 +30,7 @@ const help = [
   '  init --preset NAMES [--key-store]      Comma-separated presets, first per capability wins',
   `    ${presets.join(', ')}`,
   '  set-key [--profile NAME]                Hidden OS credential prompt',
+  '  webdav status|push|pull [--force]      Sync config.json with WebDAV (MEDIA_API_WEBDAV_URL)',
   '  config-path | doctor | self-test | schema [--write FILE]',
   '  client-config [json|codex]              Print registration, no changes to clients',
 ].join('\n');
@@ -121,6 +122,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         write: { type: 'string' },
         root: { type: 'string' },
         port: { type: 'string' },
+        force: { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -135,7 +137,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     }
     requireThat(
-      positionals.length <= (cmd === 'client-config' ? 2 : 1),
+      positionals.length <= (cmd === 'client-config' || cmd === 'webdav' ? 2 : 1),
       'Unexpected arguments. See --help.',
     );
     switch (cmd) {
@@ -192,6 +194,25 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         requireThat(port > 0 && v.root, 'Use --root with an absolute project directory.');
         await (await import('./server.js')).httpServer(v.root, port);
         console.error(`Listening on http://127.0.0.1:${port}/mcp`);
+        break;
+      }
+      case 'webdav': {
+        const path = configPath();
+        if (client === 'status') {
+          console.log(
+            JSON.stringify(await (await import('./console-state.js')).webdavStatus(path), null, 2),
+          );
+        } else if (client === 'push') {
+          const { source, revision, webdavPush } = await import('./console-state.js');
+          const info = await webdavPush(path, revision(await source(path)), !!v.force);
+          console.log('Uploaded local configuration to WebDAV.');
+          console.log(JSON.stringify(info, null, 2));
+        } else if (client === 'pull') {
+          const { source, revision, webdavPull } = await import('./console-state.js');
+          const info = await webdavPull(path, revision(await source(path)));
+          console.log('Downloaded WebDAV configuration to the local file.');
+          console.log(JSON.stringify(info, null, 2));
+        } else fail('Use webdav status, push or pull.');
         break;
       }
       case 'config-path':

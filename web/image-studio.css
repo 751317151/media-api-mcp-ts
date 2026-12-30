@@ -47,7 +47,7 @@
 .studio-setup {
   padding: 13px 15px;
   border-radius: 8px;
-  background: #e6f3ec;
+  background: var(--surface-2);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -94,9 +94,9 @@
   gap: 10px;
   min-height: 149px;
   padding: 12px;
-  border: 1px dashed #8fb4a6;
+  border: 1px dashed var(--link-border);
   border-radius: 10px;
-  background: #edf6f1;
+  background: var(--drop-bg);
   font-size: 13px;
   font-weight: 600;
 }
@@ -107,7 +107,7 @@
 }
 .studio-drop:hover,
 .studio-drop.dragging {
-  background: #dff3e9;
+  background: var(--accent-soft);
   border-color: var(--accent);
 }
 .studio-drop svg {
@@ -126,8 +126,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #173a35;
-  color: #f0faf4;
+  background: var(--preview-bg);
+  color: var(--preview-ink);
 }
 .reference-tile {
   height: 160px;
@@ -145,10 +145,10 @@
   display: block;
 }
 .reference-tile button {
-  background: #132d2bdd;
+  background: var(--preview-overlay);
   color: #fff;
   width: 30px;
-  border: 1px solid #fff6;
+  border: 1px solid var(--preview-outline);
   border-radius: 50%;
 }
 .reference-tile > button,
@@ -164,7 +164,7 @@
   gap: 4px;
 }
 .reference-tile button:where(:focus-visible) {
-  outline: 2px solid #a7e6cb;
+  outline: 2px solid var(--mint);
   outline-offset: 0;
 }
 .reference-tile .preview-failed {
@@ -183,7 +183,7 @@
   inset: auto 0 0;
   padding: 7px 9px;
   font: 11px var(--mono);
-  background: #132d2b;
+  background: var(--sidebar-bg);
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -192,7 +192,7 @@
   width: 100%;
   resize: vertical;
   min-height: 96px;
-  border: 1px solid #bccfc7;
+  border: 1px solid var(--input-border);
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 14px;
@@ -201,7 +201,7 @@
   color: var(--ink);
 }
 .studio-form :where(input, select):focus-visible {
-  outline: 3px solid #148477;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 .studio-controls .field span {
@@ -221,17 +221,17 @@
 }
 .result-canvas {
   aspect-ratio: 1.2;
-  background-image: radial-gradient(#8dbdad33 1px, transparent 1px);
+  background-image: radial-gradient(var(--preview-dot-strong) 1px, transparent 1px);
   background-size: 15px 15px;
   flex-direction: column;
-  color: #c7e6d8;
+  color: var(--preview-muted);
   font-size: 13px;
   gap: 15px;
   text-align: center;
   padding: 24px;
 }
 .result-canvas svg {
-  color: #a7e6cb;
+  color: var(--mint);
 }
 .result-canvas::before,
 .result-canvas::after {
@@ -239,7 +239,7 @@
   position: absolute;
   width: 27px;
   height: 27px;
-  border: solid #79b39d;
+  border: solid var(--preview-corner);
 }
 .result-canvas::before {
   top: 20px;
@@ -255,7 +255,7 @@
   height: auto;
   max-height: 52vh;
   border-radius: 8px;
-  background: #173a35;
+  background: var(--preview-bg);
 }
 .studio-result code,
 .studio-output p,
@@ -277,7 +277,7 @@
 }
 .studio-confirm code {
   display: block;
-  background: #e6f3ec;
+  background: var(--surface-2);
   padding: 10px;
   border-radius: 6px;
 }

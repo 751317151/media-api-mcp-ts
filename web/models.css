@@ -19,7 +19,7 @@
   inset: 3px 3px 3px auto;
   border: none;
   border-radius: 5px;
-  background: #e6f3ec;
+  background: var(--surface-2);
   display: grid;
   color: var(--accent);
   place-items: center;
@@ -27,7 +27,7 @@
   width: 34px;
 }
 .model-input button:where(:hover) {
-  background: #cdeada;
+  background: var(--accent-soft);
 }
 .operation-top .field > label {
   color: var(--quiet);
@@ -36,8 +36,8 @@
 }
 .load-models {
   color: var(--accent);
-  background: #edf8f2;
-  border-color: #8fbfae;
+  background: var(--accent-soft-bg);
+  border-color: var(--load-border);
   min-height: 41px;
 }
 .model-message {
@@ -48,7 +48,7 @@
   margin-top: 7px;
 }
 .model-message.failure {
-  color: #a02d2d;
+  color: var(--danger);
 }
 .model-dialog {
   padding: 0;
@@ -57,16 +57,16 @@
   max-height: min(84dvh, 660px);
   border-radius: 14px;
   border: 1px solid var(--stroke);
-  background: white;
+  background: var(--paper-solid);
   color: var(--ink);
-  box-shadow: 0 22px 70px #10292435;
+  box-shadow: 0 22px 70px var(--shadow-dialog);
 }
 .model-dialog[open] {
   display: flex;
   flex-direction: column;
 }
 .model-dialog::backdrop {
-  background: #1029248a;
+  background: var(--backdrop-dialog);
 }
 .model-dialog .dialog-title {
   background: var(--paper);
@@ -111,8 +111,8 @@
 }
 .model-search input,
 .model-target select {
-  background: white;
-  border: 1px solid #a5beb4;
+  background: var(--paper-solid);
+  border: 1px solid var(--border-strong);
   font: inherit;
   font-size: 13px;
   color: var(--ink);
@@ -141,7 +141,7 @@
   overscroll-behavior: contain;
   padding: 6px 10px;
   max-height: min(44dvh, 370px);
-  scrollbar-color: #aac5ba transparent;
+  scrollbar-color: var(--scrollbar) transparent;
 }
 .model-rows button,
 .inherit-model {
@@ -156,16 +156,16 @@
   min-height: 46px;
 }
 .model-rows :where(button) + button {
-  border-top-color: #edf4f0;
+  border-top-color: var(--surface);
 }
 .model-rows button:where(:focus-visible),
 .inherit-model:where(:focus-visible) {
   outline-offset: -3px;
 }
 .model-rows button:where([aria-pressed="true"]) {
-  background: #e6f5ee;
+  background: var(--accent-soft-bg);
   color: var(--accent);
-  border-color: #b5dfcd;
+  border-color: var(--ok-border);
 }
 .model-rows :where(button) code,
 .inherit-model code {
@@ -192,11 +192,11 @@
   color: var(--accent);
   padding: 10px 20px;
   border-radius: 0;
-  background: #f2f8f5;
+  background: var(--surface-3);
 }
 .model-rows button:where(:hover:enabled:not([aria-pressed="true"])),
 .inherit-model:where(:hover) {
-  background: #f0f7f4;
+  background: var(--hover-soft);
 }
 .no-matches {
   padding: 26px 8px;

@@ -100,6 +100,7 @@ Use [model_settings](examples/model-settings.json) in the advanced JSON editor t
 | `media_get_asset` | Inspect a local `asset_id` with optional `preview:true` for a JPEG thumbnail. WAV, FLAC, MP4, M4A and MOV may include `duration_seconds` when available |
 | `media_validate_request` | Check `tool` and its generation `arguments` locally. Returns the selected profile, model, input sizes and submission estimate (null for unknown). No uploads or output writes. |
 | `media_history` | Read project submission counts and configured estimates |
+| `media_usage` | Read shared budget caps plus recorded daily/monthly usage and remaining estimates (UTC), with a `profiles` breakdown by profile. No workspace or provider calls |
 
 Use `profile` or its alias `provider`, an allowed `model` and declared `params`. A queued image request waits by default. Queued video and audio operations default to returning a local `task_id`. Wait for `poll_after_seconds` before checking again. Background polling is off by default. You can [start a worker separately](#optional-worker-and-cost-limits). A synchronous endpoint still waits for its response. If the server cannot persist a receipt, it warns and tries to finish the job in the same call.
 
@@ -126,7 +127,7 @@ If `media_cancel_task` returns `pending`, cancellation is unconfirmed. Check the
 
 ### Prices and direct asset provenance
 
-The console and `media_validate_request` quote one generation POST. A model price overrides the operation default. Omit it to inherit, use `null` for unknown or `0` for an explicit zero. Check `estimated_usd` and `price_source`. With a budget, `budget.daily_remaining_usd` and `monthly_remaining_usd` report shared UTC balances or `null` for uncapped periods. Count and duration limits alone do not require a price. Validation reserves nothing. Each new submission checks the budget again. Verify actual charges with the provider.
+The console and `media_validate_request` quote one generation POST. A model price overrides the operation default. Omit it to inherit, use `null` for unknown or `0` for an explicit zero. Check `estimated_usd` and `price_source`. With a budget, `budget.daily_remaining_usd` and `monthly_remaining_usd` report shared UTC balances or `null` for uncapped periods. Count and duration limits alone do not require a price. Validation reserves nothing. Each new submission checks the budget again. `media_usage` also reports per-profile totals and the last seven UTC days in `daily`. Verify actual charges with the provider.
 
 Use `media_history` to see verified outputs in each row's `assets`. The total estimate covers priced submissions only. Subtract `priced` from `total` for the unknown count. In `media_get_asset`, check `provenance.status`. A known source includes the original `history_id`, profile, model, capability and ordered direct `inputs`. External uploads are marked `external` without their paths or contents. Unverifiable references are marked `unavailable`. Old or expired records yield `unknown`. Set `history_days` to zero to disable provenance. File identity, timestamps and size are checked locally. Metadata checks cannot guarantee byte-for-byte integrity.
 
@@ -152,15 +153,52 @@ Existing profiles must opt in by adding `images.from_image`. `images.generate` a
 node dist/cli.js console --root "/absolute/path/to/project"
 ```
 
-Open the private link printed by the terminal. Keep the URL local. In the Chinese console, open **接口配置 → 表单配置** to create a custom API or start with a preset. Enter the base URL, model and authentication details, choose the supported capabilities and check the final request URL. Each operation has its own path, optional model override, result mapping and polling options. Click **保存接口** to save locally. This performs no provider request. Select **默认路由** to choose between configured providers for each capability. Use **高级 JSON** for custom body templates or advanced options.
+Open the private link printed by the terminal. Keep the URL local. The console interface is available in Chinese and English and follows the browser language by default. Use the language button in the top bar or insert `?lang=en` or `?lang=zh` before the `#` in the private link (for example `http://127.0.0.1:1234/?lang=en#…`); the choice is stored in browser local storage. Requests from the page include an `X-Media-Locale` header so server error messages match the selected language, while MCP and CLI output stays unchanged. The theme button in the top bar cycles between system, light and dark, and the choice is also stored locally.
+
+The steps below use the Chinese labels shown in the default console. In the English console the same controls read:
+
+| Chinese label | English label |
+| --- | --- |
+| 接口配置 | Profile configuration |
+| 表单配置 | Form configuration |
+| 测试接口 | Interface test |
+| 高级 JSON | Advanced JSON |
+| 获取模型 | Fetch models |
+| 保存接口 | Save profile |
+| 默认路由 | Default routing |
+| 检查并测试 | Check and test |
+| 确认发送测试 | Confirm and send test |
+| 任务与用量 | Tasks and usage |
+| 项目素材 | Project assets |
+| 系统设置 | System settings |
+
+In the console, open **接口配置 → 表单配置** to create a custom API or start with a preset. Enter the base URL, model and authentication details, choose the supported capabilities and check the final request URL. Each operation has its own path, optional model override, result mapping and polling options. Click **保存接口** to save locally. This performs no provider request. Select **默认路由** to choose between configured providers for each capability. Use **高级 JSON** for custom body templates or advanced options.
 
 Click **获取模型** to request `GET /models` under the current API base, such as `/v1/models`. Search the returned IDs and choose a default, an operation override or several additional IDs. Model fields also accept manual input. A typed key can be used before saving. For an environment variable, save the binding first. Fetching the list never submits a generation or saves credentials. The agent sees only models saved in the configuration.
 
 Enable **图生图** in the profile form and verify the upload path, model, format and reference limit. Agents supply authorized paths directly over MCP. For optional manual tests of any saved capability, open **接口配置 → 测试接口** or append `/test` to the private console link. Only image-to-image, image editing and image-to-video require references. Select **图生图** to test image-to-image. Choose local files or existing images from **项目素材**. Reorder the thumbnails, enter a prompt and choose output settings. **检查并测试** opens a review of the destination, filenames in order, prompt and parameters. **确认发送测试** sends the original files including metadata and can incur charges. Use a result as the next reference without overwriting earlier files. The browser sends local images to the loopback server only after confirmation. The server keeps no separate copy of the inputs.
 
-The **API Key** password field writes to the OS credential store through the authenticated loopback service. Saved keys are never returned to the browser. A blank field preserves the key for the same profile name and base URL. Re-enter it if either changes, or select **环境变量** and enter only the variable name. Removing a profile leaves system credentials intact. The previous configuration is backed up to `config.json.bak`. Removing the final profile moves the current configuration to that backup. The console also displays pending receipts, cost estimates and previews. Close the service with Ctrl+C. The console is independent from stdio.
+The **API Key** password field writes to the OS credential store through the authenticated loopback service. Saved keys are never returned to the browser. A blank field preserves the key for the same profile name and base URL. Re-enter it if either changes, or select **环境变量** and enter only the variable name. Removing a profile leaves system credentials intact. The previous configuration is backed up to `config.json.bak`, and both the form and the advanced JSON editor can restore that backup after a confirmation; the replaced configuration becomes the new backup. Removing the final profile moves the current configuration to that backup. The console also displays pending receipts, cost estimates and per-profile usage with progress bars plus a seven-day UTC usage chart, and only polls the lightweight activity endpoint while pending receipts are shown. Previews support HTTP byte ranges for audio and video playback. The asset preview dialog shows provenance and lets you edit local tags; the asset list is filtered, sorted and paged by the server in batches of 120 with a **Load more** button, supports multi-select batch tag updates, and can filter by filename, type or tag and sort by newest, size or filename. Discarding drafts, deleting profiles, changing base URLs and restoring backups use in-page confirmation dialogs that focus Cancel first, close on backdrop clicks and mark dangerous actions. Each non-download receipt has a cancel button with a confirmation step; recovery stays with the agent tools. Close the service with Ctrl+C. The console is independent from stdio.
 
 For stateless Streamable HTTP set a strong random `MEDIA_API_HTTP_TOKEN` of at least 32 visible ASCII characters and run `node dist/cli.js serve-http --root "/absolute/path/to/project" --port 8787`. Connect to `http://127.0.0.1:8787/mcp` using Bearer authentication. The service accepts JSON POSTs and enforces the selected workspace. Keep both local services off the public internet.
+
+## WebDAV configuration sync
+
+You can keep `config.json` in a WebDAV folder and reuse it on another device. Configure the environment below, restart the console or run the CLI command, and the password stays in the environment: it is never written to the configuration, the sync record or browser responses.
+
+| Variable | Description |
+| --- | --- |
+| `MEDIA_API_WEBDAV_URL` | Remote root URL. HTTPS is required except for loopback hosts (`127.0.0.1`, `localhost`, `::1`). Username, password, query and fragment are rejected |
+| `MEDIA_API_WEBDAV_USER`, `MEDIA_API_WEBDAV_PASSWORD` | Optional Basic authentication pair; set both or neither |
+| `MEDIA_API_WEBDAV_PATH` | Optional remote file path, defaulting to `media-api-mcp-ts-config.json`; segments are URL-encoded and `.`/`..`/empty segments are rejected |
+
+```shell
+node dist/cli.js webdav status
+node dist/cli.js webdav push
+node dist/cli.js webdav pull
+```
+
+The configuration page in the console also has **Upload to WebDAV**, **Pull from WebDAV** and refresh status controls. Upload validates the local configuration and revision, sends `If-Match` when the remote file exists or `If-None-Match: *` when it does not, and records the last synced ETag in `config.json.webdav.json`. If another device changed the remote copy, a normal upload fails with a conflict asking you to pull first; the console can force an upload after confirmation. Pull validates the remote configuration first and keeps the replaced local file as a `.bak` backup. Requests time out after 15 seconds, refuse redirects and report authentication, missing-file and invalid-config errors clearly.
 
 ## Storage, privacy and limits
 
@@ -173,7 +211,7 @@ For stateless Streamable HTTP set a strong random `MEDIA_API_HTTP_TOKEN` of at l
 
 ## Development
 
-Run `npm run check` for types, lint, builds, coverage and stdio verification. Regenerate the schema with `npm run schema`. Run `npm run test:ui` with a local Chromium browser, optionally selected by `MEDIA_TEST_BROWSER`. Run `npm run test:package` to install a temporary production package and verify its CLI, example files, schema and web assets. `npm pack` creates a local archive without publishing.
+Run `npm run check` for types, lint, builds, schema consistency, coverage and stdio verification. Regenerate the schema with `npm run schema`. Run `npm run test:ui` with a local Chromium browser, optionally selected by `MEDIA_TEST_BROWSER`. Run `npm run test:package` to install a temporary production package and verify its CLI, example files, schema and web assets. `npm pack` creates a local archive without publishing.
 
 ### Optional worker and cost limits
 

@@ -7,7 +7,7 @@ import { alive, readStore, type TaskStore } from './store.js';
 export class LimitError extends Problem {
   quote?: Record<string, unknown>;
   constructor(
-    readonly code: 'budget_exceeded' | 'profile_busy' | 'price_unknown',
+    override readonly code: 'budget_exceeded' | 'profile_busy' | 'price_unknown',
     message: string,
     field?: string,
   ) {
@@ -51,6 +51,46 @@ export function balances(b: Config['budget'], store?: TaskStore, now = Date.now(
     daily_remaining_usd: remaining(b?.daily_usd, usage.daily_used_usd),
     monthly_remaining_usd: remaining(b?.monthly_usd, usage.monthly_used_usd),
   };
+}
+// 汇总共享预算余额，并按接口拆分当日与本月已记录费用（按 UTC 结算）。
+// daily 返回最近 7 个 UTC 自然日的已记录费用，用于控制台展示简单趋势。
+export function usageReport(b: Config['budget'], store?: TaskStore, now = Date.now()) {
+  const summary = balances(b, store, now);
+  const profiles: Record<string, { daily_used_usd: number; monthly_used_usd: number }> = {};
+  const buckets = new Map<number, number>();
+  const dayStart = (value: number) => Math.floor(value / 86400000) * 86400000;
+  const today = dayStart(now);
+  if (store?.hasTable('usage_limits')) {
+    const utc = new Date(now);
+    const month = Date.UTC(utc.getUTCFullYear(), utc.getUTCMonth(), 1);
+    const day = Math.floor(now / 86400000) * 86400000;
+    const rows = store.db
+      .prepare(
+        'SELECT profile,SUM(micros) AS monthly,SUM(CASE WHEN created>=? THEN micros ELSE 0 END) AS daily FROM usage_limits WHERE created>=? AND micros IS NOT NULL AND profile IS NOT NULL GROUP BY profile ORDER BY profile',
+      )
+      .all(day, month);
+    for (const row of rows)
+      profiles[String(row.profile)] = {
+        daily_used_usd: Number(row.daily ?? 0) / unit,
+        monthly_used_usd: Number(row.monthly ?? 0) / unit,
+      };
+    const trend = store.db
+      .prepare('SELECT created,micros FROM usage_limits WHERE created>=? AND micros IS NOT NULL')
+      .all(today - 6 * 86400000);
+    for (const row of trend) {
+      const key = dayStart(Number(row.created));
+      buckets.set(key, (buckets.get(key) ?? 0) + Number(row.micros ?? 0));
+    }
+  }
+  const daily: { date: string; used_usd: number }[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const key = today - i * 86400000;
+    daily.push({
+      date: new Date(key).toISOString().slice(0, 10),
+      used_usd: (buckets.get(key) ?? 0) / unit,
+    });
+  }
+  return { ...summary, profiles, daily };
 }
 export function quoteRequest(config: string, cfg: Config, t: Target, count: number, duration: unknown) {
   const estimate = { estimated_usd: t.op.cost_usd ?? null, price_source: priceSource(t) };
@@ -147,11 +187,12 @@ export function reserveLimits(
       );
   }
   const id = randomUUID();
+  // 始终记录接口名，便于按接口汇总已记录费用；仅配置了并发上限的接口同时记录 PID。
   db.prepare('INSERT INTO usage_limits VALUES(?,?,?,?,?)').run(
     id,
     now,
     price?.micros ?? null,
-    cap ? t.name : null,
+    t.name,
     cap ? process.pid : null,
   );
   return (submitted: boolean) => {

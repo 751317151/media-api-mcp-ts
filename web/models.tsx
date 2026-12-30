@@ -12,6 +12,7 @@ import {
 import type { Action } from '../src/core/config.js';
 import { pathModelPattern, validBase, validName } from '../src/core/routes.js';
 import { request } from './api.js';
+import { tr } from './i18n.js';
 import { type Draft, getOperation, labels, updateOperation } from './profile.js';
 
 type Catalog = { models: string[]; partial: boolean };
@@ -63,9 +64,9 @@ export function ModelField({
         {choose && (
           <button
             type="button"
-            aria-label={`选择${label}`}
+            aria-label={tr('选择{}', label)}
             aria-haspopup="dialog"
-            title="从已获取的模型中选择"
+            title={tr('从已获取的模型中选择')}
             onClick={() => choose(target)}
           >
             <ChevronDown size={17} />
@@ -130,18 +131,19 @@ function Picker({
     dialog.current?.close();
   }
   return (
-    <dialog ref={dialog} className="model-dialog" aria-label="选择模型" onClose={close}>
+    <dialog ref={dialog} className="model-dialog" aria-label={tr('选择模型')} onClose={close}>
       <div className="dialog-title">
         <div>
-          <h2>选择模型</h2>
+          <h2>{tr('选择模型')}</h2>
           <p>
-            {draft.name} · {catalog.partial ? '仅显示部分模型' : `共 ${catalog.models.length} 个模型`}
+            {draft.name} ·{' '}
+            {catalog.partial ? tr('仅显示部分模型') : tr('共 {} 个模型', catalog.models.length)}
           </p>
         </div>
         <button
           type="button"
           className="icon-btn"
-          aria-label="关闭模型列表"
+          aria-label={tr('关闭模型列表')}
           onClick={() => dialog.current?.close()}
         >
           <X size={18} />
@@ -153,11 +155,11 @@ function Picker({
           <input
             ref={search}
             type="search"
-            aria-label="搜索模型"
+            aria-label={tr('搜索模型')}
             autoComplete="off"
             spellCheck={false}
             value={query}
-            placeholder="搜索模型 ID"
+            placeholder={tr('搜索模型 ID')}
             onChange={(e) => {
               setQuery(e.target.value);
               list.current?.scrollTo(0, 0);
@@ -174,21 +176,21 @@ function Picker({
           />
         </div>
         <label className="model-target">
-          填入
+          {tr('填入')}
           <select
-            aria-label="填入位置"
+            aria-label={tr('填入位置')}
             value={target}
             onChange={(e) => setTarget(e.target.value as Target)}
           >
-            <option value="default">默认模型 ID</option>
+            <option value="default">{tr('默认模型 ID')}</option>
             {active.map((a) => (
               <option key={a} value={a}>
-                {labels[a]}模型
+                {tr('{}模型', labels[a])}
               </option>
             ))}
             {active.map((a) => (
               <option key={a} value={`other-${a}`}>
-                {labels[a]} · 其他模型
+                {labels[a]} {tr('· 其他模型')}
               </option>
             ))}
           </select>
@@ -201,7 +203,7 @@ function Picker({
           disabled={!!usedInPath && !pathModelPattern.test(profile.model || '')}
           onClick={() => pick('')}
         >
-          {current ? '改用默认模型' : '已沿用默认模型'} <code>{profile.model || '未设置'}</code>
+          {current ? tr('改用默认模型') : tr('已沿用默认模型')} <code>{profile.model || tr('未设置')}</code>
         </button>
       )}
       <div className="model-rows" ref={list}>
@@ -232,30 +234,30 @@ function Picker({
               {selected ? (
                 <Check size={16} />
               ) : incompatible ? (
-                <small>格式不适用</small>
+                <small>{tr('格式不适用')}</small>
               ) : (
-                <span>{multiple ? '添加' : '选用'}</span>
+                <span>{multiple ? tr('添加') : tr('选用')}</span>
               )}
             </button>
           );
         })}
         {!matched.length && (
           <p className="no-matches" role="status">
-            没有匹配的模型，请换个关键词。
+            {tr('没有匹配的模型，请换个关键词。')}
           </p>
         )}
       </div>
       <div className="model-footer">
         <span>
           {multiple
-            ? `已选 ${others.length} / 128，点击模型可添加或移除。`
+            ? tr('已选 {} / 128，点击模型可添加或移除。', others.length)
             : !action && overrides.length
-              ? `${overrides.join('、')}已单独指定模型。可在上方切换填入位置。`
-              : '按服务商支持的能力选用模型，保存接口后生效。'}
+              ? tr('{}已单独指定模型。可在上方切换填入位置。', overrides.join('、'))
+              : tr('按服务商支持的能力选用模型，保存接口后生效。')}
         </span>
         {multiple && (
           <button type="button" className="primary" onClick={() => dialog.current?.close()}>
-            完成
+            {tr('完成')}
           </button>
         )}
       </div>
@@ -309,9 +311,9 @@ export function ModelCatalog({
   async function load() {
     setError('');
     const key = secret.current?.value.trim();
-    if (!validName(name.trim())) return setError('请填写有效的接口名称。');
-    if (!validBase(base)) return setError('请填写有效的 API 基础地址，远程接口需使用 HTTPS。');
-    if (key && !/^[!-~]{1,4096}$/.test(key)) return setError('请检查 API Key，密钥中不能包含空格。');
+    if (!validName(name.trim())) return setError(tr('请填写有效的接口名称。'));
+    if (!validBase(base)) return setError(tr('请填写有效的 API 基础地址，远程接口需使用 HTTPS。'));
+    if (key && !/^[!-~]{1,4096}$/.test(key)) return setError(tr('请检查 API Key，密钥中不能包含空格。'));
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
@@ -320,6 +322,8 @@ export function ModelCatalog({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
+        // 服务端读取模型列表最多等待 20 秒，这里留出余量。
+        timeoutMs: 35_000,
         body: JSON.stringify({
           name: name.trim(),
           revision,
@@ -333,7 +337,7 @@ export function ModelCatalog({
       if (controller.signal.aborted) return;
       if (!result.models.length) {
         setCatalog(undefined);
-        setError('服务商没有返回可用模型，请检查权限或手动填写模型 ID。');
+        setError(tr('服务商没有返回可用模型，请检查权限或手动填写模型 ID。'));
         return;
       }
       setCatalog(result);
@@ -341,7 +345,9 @@ export function ModelCatalog({
       if (trigger.current?.getClientRects().length) setTarget('default');
     } catch (e) {
       if (!controller.signal.aborted)
-        setError(e instanceof TypeError ? '无法连接本地控制台，请检查服务状态。' : (e as Error).message);
+        setError(
+          e instanceof TypeError ? tr('无法连接本地控制台，请检查服务状态。') : (e as Error).message,
+        );
     } finally {
       if (pending.current === controller) {
         pending.current = null;
@@ -353,11 +359,11 @@ export function ModelCatalog({
     <Choose.Provider value={catalog && !busy ? setTarget : null}>
       <div className="model-controls">
         <ModelField
-          label="默认模型 ID"
+          label={tr('默认模型 ID')}
           target="default"
           value={profile.model}
           set={(model) => change({ ...draft, profile: { ...profile, model } })}
-          placeholder="输入或选择模型 ID"
+          placeholder={tr('输入或选择模型 ID')}
         />
         <button
           ref={trigger}
@@ -374,7 +380,7 @@ export function ModelCatalog({
           ) : (
             <ListFilter size={16} />
           )}
-          {busy ? '获取中…' : catalog ? '刷新模型' : '获取模型'}
+          {busy ? tr('获取中…') : catalog ? tr('刷新模型') : tr('获取模型')}
         </button>
       </div>
       {error ? (
@@ -384,10 +390,14 @@ export function ModelCatalog({
       ) : (
         <p className="model-message" role="status">
           {busy
-            ? '正在向当前接口查询模型列表…'
+            ? tr('正在向当前接口查询模型列表…')
             : catalog
-              ? `已获取 ${catalog.models.length} 个模型${catalog.partial ? '（部分）' : ''}，可在各模型栏中选择。`
-              : '只查询模型列表，不会创建生成任务。也可手动填写模型 ID。'}
+              ? tr(
+                  '已获取 {} 个模型{}，可在各模型栏中选择。',
+                  catalog.models.length,
+                  catalog.partial ? tr('（部分）') : '',
+                )
+              : tr('只查询模型列表，不会创建生成任务。也可手动填写模型 ID。')}
         </p>
       )}
       {children}

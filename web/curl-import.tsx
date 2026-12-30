@@ -2,6 +2,7 @@ import { ClipboardPaste } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { Action } from '../src/core/capabilities.js';
 import { type ImportedRequest, parseCurl } from './curl.js';
+import { tr } from './i18n.js';
 import { actions, labels } from './profile.js';
 
 export function CurlImport({ apply }: { apply: (item: ImportedRequest, reference: boolean) => void }) {
@@ -34,19 +35,19 @@ export function CurlImport({ apply }: { apply: (item: ImportedRequest, reference
     >
       <summary>
         <ClipboardPaste size={15} />
-        导入 cURL
+        {tr('导入 cURL')}
       </summary>
       <div className="curl-content">
         {!item ? (
           <>
             <label className="field">
-              <span>导入能力</span>
+              <span>{tr('导入能力')}</span>
               <select
-                aria-label="导入能力"
+                aria-label={tr('导入能力')}
                 value={selected}
                 onChange={(e) => setSelected(e.target.value as Action | '')}
               >
-                <option value="">按路径自动识别</option>
+                <option value="">{tr('按路径自动识别')}</option>
                 {actions.map((a) => (
                   <option key={a} value={a}>
                     {labels[a]}
@@ -55,13 +56,14 @@ export function CurlImport({ apply }: { apply: (item: ImportedRequest, reference
               </select>
             </label>
             <p>
-              粘贴一条 POST
-              示例即可预览。仅在浏览器解析，密钥、提示词和文件名不会填入表单。建议先移除真实密钥。
+              {tr(
+                '粘贴一条 POST 示例即可预览。仅在浏览器解析，密钥、提示词和文件名不会填入表单。建议先移除真实密钥。',
+              )}
             </p>
             <textarea
               ref={input}
               rows={4}
-              aria-label="cURL 请求示例"
+              aria-label={tr('cURL 请求示例')}
               spellCheck={false}
               autoComplete="off"
               placeholder="curl https://api.example.com/v1/images/generations …"
@@ -76,29 +78,36 @@ export function CurlImport({ apply }: { apply: (item: ImportedRequest, reference
               </p>
             )}
             <button type="button" className="secondary" onClick={() => read(input.current?.value ?? '')}>
-              解析示例
+              {tr('解析示例')}
             </button>
           </>
         ) : (
           <>
-            <section className="curl-summary" aria-label="导入预览" aria-live="polite">
+            <section className="curl-summary" aria-label={tr('导入预览')} aria-live="polite">
               <strong>
                 {item.label} · {item.op.transport} ·{' '}
-                {auth?.type === 'header' ? auth.header : auth?.type === 'bearer' ? 'Bearer' : '无需认证'}
+                {auth?.type === 'header'
+                  ? auth.header
+                  : auth?.type === 'bearer'
+                    ? 'Bearer'
+                    : tr('无需认证')}
               </strong>
               <code>{item.url}</code>
-              <code>模型 {item.profile.model}</code>
+              <code>
+                {tr('模型')} {item.profile.model}
+              </code>
               {item.op.image_field && (
-                <code>
-                  图片字段 {item.op.image_field} · {item.op.max_input_images} 张
-                </code>
+                <code>{tr('图片字段 {} · 最多 {} 张', item.op.image_field, item.op.max_input_images)}</code>
               )}
               {item.profile.images && (
                 <code>
-                  尺寸 {item.profile.images.size ?? '未指定'} · 响应{' '}
-                  {item.profile.images.response_format === 'omit'
-                    ? '自动识别'
-                    : item.profile.images.response_format}
+                  {tr(
+                    '尺寸 {} · 响应 {}',
+                    item.profile.images.size ?? tr('未指定'),
+                    item.profile.images.response_format === 'omit'
+                      ? tr('自动识别')
+                      : item.profile.images.response_format,
+                  )}
                 </code>
               )}
             </section>
@@ -109,20 +118,20 @@ export function CurlImport({ apply }: { apply: (item: ImportedRequest, reference
                   checked={reference}
                   onChange={(e) => setReference(e.target.checked)}
                 />
-                同一路径也支持图生图（multipart）
+                {tr('同一路径也支持图生图（multipart）')}
               </label>
             )}
             <p>
-              仅发送示例中的请求字段。请核对地址、模型、数量上限及轮询设置。
-              {auth?.type !== 'none' ? '请另填 API Key。' : ''}
-              保存前不会更改配置。
+              {tr('仅发送示例中的请求字段。请核对地址、模型、数量上限及轮询设置。')}
+              {auth?.type !== 'none' ? tr('请另填 API Key。') : ''}
+              {tr('保存前不会更改配置。')}
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => apply(item, reference)}>
-                填入表单
+                {tr('填入表单')}
               </button>
               <button type="button" className="secondary" onClick={clear}>
-                重新粘贴
+                {tr('重新粘贴')}
               </button>
             </div>
           </>

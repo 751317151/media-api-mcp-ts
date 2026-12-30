@@ -2,15 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { type ConfigInput, parseConfig, resolveModel } from '../src/core/config.js';
 import { presetConfig, presets } from '../src/providers/presets.js';
+import { setLocale } from '../web/i18n.js';
 import {
   actions,
   createDraft,
   editDraft,
   envName,
   getOperation,
+  normalizedBase,
   removeProfile,
   routePreview,
   saveDraft,
+  templates,
   toggleAction,
   updateOperation,
 } from '../web/profile.js';
@@ -196,5 +199,90 @@ describe('visual API profile editor', () => {
     expect(routePreview(audio, 'speech')).toContain(`/text-to-speech/${audio.audio?.voice}`);
     expect(routePreview({ ...audio, base_url: 'https://example.org/?token=hidden' }, 'speech')).toBe('');
     expect(routePreview(audio, 'video')).toBe('');
+  });
+  it('rejects stale model settings, poll timing, reference fields and missing formats', async () => {
+    const base = createDraft(null);
+    base.profile.base_url = 'https://example.org/v1';
+    const withSettings = structuredClone(base);
+    withSettings.profile.images = {
+      ...withSettings.profile.images,
+      generate: {
+        ...withSettings.profile.images?.generate,
+        path: 'images/generations',
+        model_settings: [{ model: 'removed-model' }],
+      },
+    };
+    expect(() => saveDraft(null, withSettings)).toThrow(/已移除模型/);
+    const slowPoll = structuredClone(base);
+    slowPoll.profile = updateOperation(slowPoll.profile, 'image', {
+      poll: { path: 'jobs/{id}', interval: 700 },
+    });
+    expect(() => saveDraft(null, slowPoll)).toThrow(/轮询间隔/);
+    const emptyReady = structuredClone(base);
+    emptyReady.profile = updateOperation(emptyReady.profile, 'image', {
+      poll: { path: 'jobs/{id}', interval: 1, ready: [] },
+    });
+    expect(() => saveDraft(null, emptyReady)).toThrow(/成功状态/);
+    const missingFormat = structuredClone(base);
+    missingFormat.profile = updateOperation(missingFormat.profile, 'image_to_image', {
+      path: 'images/edits',
+      transport: 'json',
+    });
+    missingFormat.active = actions.filter(
+      (a) => missingFormat.active.includes(a) || a === 'image_to_image',
+    );
+    expect(() => saveDraft(null, missingFormat)).toThrow(/参考图格式/);
+    const fieldClash = structuredClone(missingFormat);
+    fieldClash.profile.images = {
+      ...fieldClash.profile.images,
+      from_image: {
+        path: 'images/edits',
+        transport: 'multipart',
+        params: { image: { type: 'string' } },
+      },
+    };
+    expect(() => saveDraft(null, fieldClash)).toThrow(/参考图字段名/);
+    const cfg = parseConfig(await readExample('openai'));
+    const openai = cfg.profiles.openai;
+    if (!openai) throw Error('Missing openai profile');
+    expect(() => editDraft(cfg, 'missing')).toThrow(/所选接口已不存在/);
+    expect(normalizedBase({ base_url: 'not a url' }, ['image'])).toBe('not a url');
+    const draft = createDraft(cfg);
+    expect(draft.name).toBe('studio');
+    const named = {
+      version: 2 as const,
+      default: 'openai',
+      profiles: {
+        ...cfg.profiles,
+        studio: openai,
+        studio_2: openai,
+      },
+    };
+    expect(createDraft(named).name).toBe('studio_3');
+    // 默认路由指向已移除接口时清理；保留空的 defaults 字段。
+    const routed = {
+      ...cfg,
+      defaults: { image: 'openai', video: 'openai' },
+    };
+    expect(removeProfile(routed, 'openai')).toBeNull();
+    const multi = {
+      version: 2 as const,
+      default: 'first',
+      profiles: { first: openai, second: openai },
+      defaults: { image: 'first' },
+    };
+    const removed = removeProfile(multi, 'first');
+    expect(removed?.default).toBe('second');
+    expect(removed?.defaults).toEqual({});
+  });
+  it('renders template names in both interface languages', () => {
+    try {
+      setLocale('en');
+      for (const name of Object.keys(templates)) expect(templates[name]).not.toMatch(/[\u4e00-\u9fff]/);
+      setLocale('zh');
+      for (const name of Object.keys(templates)) expect(templates[name]).toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setLocale('zh');
+    }
   });
 });

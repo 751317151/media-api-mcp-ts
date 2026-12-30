@@ -38,20 +38,20 @@ node dist/cli.js doctor
 
 ## 3. 保留原有调用方式
 
-| Python 调用 | TypeScript 行为 |
-| --- | --- |
-| `media_status` | 保留 `default`、`profiles`、`output` 和 `receipts`，增加不同媒体的 `outputs` |
-| `media_generate_image` | 保留 `prompt`、`profile`、`size`、`n`、`preview` 和 `project_dir`，传 `image` 或 `images` 时使用图生图配置 |
-| `media_edit_image` | 保留项目相对路径数组 `images`，支持 JSON 和 multipart |
-| `media_recover` | 保留 `receipt`，仅能读取新服务签发的恢复码 |
-| `files`、`events`、`errors`、`warnings`、`submitted`、`receipts` | 保留结构化字段，并补充 `status` 和 `media` 等元数据 |
+| Python 调用                                                      | TypeScript 行为                                                                                            |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `media_status`                                                   | 保留 `default`、`profiles`、`output` 和 `receipts`，增加不同媒体的 `outputs`                               |
+| `media_generate_image`                                           | 保留 `prompt`、`profile`、`size`、`n`、`preview` 和 `project_dir`，传 `image` 或 `images` 时使用图生图配置 |
+| `media_edit_image`                                               | 保留项目相对路径数组 `images`，支持 JSON 和 multipart                                                      |
+| `media_recover`                                                  | 保留 `receipt`，仅能读取新服务签发的恢复码                                                                 |
+| `files`、`events`、`errors`、`warnings`、`submitted`、`receipts` | 保留结构化字段，并补充 `status` 和 `media` 等元数据                                                        |
 
 同一客户端使用原来的 `media_api` 名称时，请替换旧的启动命令。并行试用时可以把新条目命名为 `media_api_ts`，同时修改该条目下所有工具子表的前缀。`node dist/cli.js client-config codex` 或 `node dist/cli.js client-config json` 会打印当前机器的实际路径，不自动写入客户端。
 
 ## 4. 检查迁移结果
 
 - 导入旧配置后不会自动开启图生图。进入“接口配置”，编辑支持参考图的接口并勾选“图生图”，核对上传路径、模型和图片格式，保存后使用 `media_list_models` 查询 `{"capability":"image_to_image"}`。已有图片编辑仍走 `images.edit`。多接口可以单独设置 `defaults.image_to_image`。详见[图生图的参考图格式](providers.md#图生图的参考图格式)。
-- 重新连接，确认服务列出 19 个工具。调用 `media_status` 时传真实的项目根目录，核对输出路径与原配置相同。随后使用 `media_list_models` 核对模型名、默认路由和已配置凭据。
+- 重新连接，确认服务列出 20 个工具。调用 `media_status` 时传真实的项目根目录，核对输出路径与原配置相同。随后使用 `media_list_models` 核对模型名、默认路由和已配置凭据。
 - 如果希望保留现有图片接口并添加音视频，可以运行 `node dist/cli.js console --root "D:/Projects/MyGame"`，进入“接口配置”，点击“添加接口”，依次选择 Runway 和 ElevenLabs 预设并分别保存。表单默认使用系统凭据库。如果选择环境变量，保存后重新生成客户端配置以同步变量名。高级 JSON 中添加的预设使用环境变量。
 - 在多个配置支持同一操作时，使用 `defaults` 明确指定选择。例如给 `video` 和 `image_video` 绑定 `runway`，给 `speech`、`audio`、`music` 绑定 `elevenlabs`。在不确定模型或路由时先传明确的 `profile`。
 - 遇到问题可恢复旧客户端条目和原来的环境变量。不要把包含 `videos`、`audio` 或 `defaults` 的新文件直接交给原版解析器。不要为验证切换结果重复提交付费请求。

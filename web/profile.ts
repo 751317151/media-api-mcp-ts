@@ -7,6 +7,7 @@ import {
 } from '../src/core/capabilities.js';
 import type { ConfigInput } from '../src/core/config.js';
 import { envPattern, route, validBase, validHeader, validName } from '../src/core/routes.js';
+import { tr } from './i18n.js';
 export type Profile = ConfigInput['profiles'][string];
 export type Op = NonNullable<NonNullable<Profile['images']>['generate']>;
 export type Poll = NonNullable<Op['poll']>;
@@ -19,15 +20,32 @@ export interface Draft {
   profile: Profile;
   active: Action[];
 }
+// 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 export const labels = {
-  image: '文生图',
-  image_to_image: '图生图',
-  edit: '图片编辑',
-  video: '文生视频',
-  image_video: '图生视频',
-  speech: '语音合成',
-  audio: '音效生成',
-  music: '音乐生成',
+  get image() {
+    return tr('文生图');
+  },
+  get image_to_image() {
+    return tr('图生图');
+  },
+  get edit() {
+    return tr('图片编辑');
+  },
+  get video() {
+    return tr('文生视频');
+  },
+  get image_video() {
+    return tr('图生视频');
+  },
+  get speech() {
+    return tr('语音合成');
+  },
+  get audio() {
+    return tr('音效生成');
+  },
+  get music() {
+    return tr('音乐生成');
+  },
 } satisfies Record<Action, string>;
 export { actions };
 export const routes = {
@@ -41,13 +59,27 @@ export const routes = {
   music: ['audio', 'music', 'music/generations'],
 } as const;
 export const templates: Record<string, string> = {
-  custom: '自定义 · OpenAI 兼容',
-  openai: 'OpenAI · 图片',
-  mengma: '梦马 · 图片',
-  gemini: 'Gemini · 图片',
-  flux: 'FLUX · 图片',
-  runway: 'Runway · 视频',
-  elevenlabs: 'ElevenLabs · 音频',
+  get custom() {
+    return tr('自定义 · OpenAI 兼容');
+  },
+  get openai() {
+    return tr('OpenAI · 图片');
+  },
+  get mengma() {
+    return tr('梦马 · 图片');
+  },
+  get gemini() {
+    return tr('Gemini · 图片');
+  },
+  get flux() {
+    return tr('FLUX · 图片');
+  },
+  get runway() {
+    return tr('Runway · 视频');
+  },
+  get elevenlabs() {
+    return tr('ElevenLabs · 音频');
+  },
 };
 export const envName = (name: string) =>
   `${name.trim().toUpperCase().replaceAll('-', '_') || 'MEDIA'}_API_KEY`;
@@ -111,7 +143,7 @@ export function createDraft(config: Document | null, template = 'custom', preset
 }
 export function editDraft(config: Document, name: string): Draft {
   const profile = structuredClone(config.profiles[name]);
-  if (!profile || !Object.hasOwn(config.profiles, name)) throw Error('所选接口已不存在。');
+  if (!profile || !Object.hasOwn(config.profiles, name)) throw Error(tr('所选接口已不存在。'));
   return { original: name, template: '', name, profile, active: capabilities(profile) };
 }
 /** Strip only a known multi-segment operation suffix, never a custom single segment. */
@@ -178,14 +210,14 @@ function cleanProfile(d: Draft, original?: Profile) {
   if (p.base_url !== original?.base_url) p.base_url = normalizedBase(p, d.active);
   if (!validBase(p.base_url))
     throw Error(
-      '请填写有效的 API 基础地址。远程接口需使用 HTTPS，本机可用 HTTP，地址不能包含密钥或查询参数。',
+      tr('请填写有效的 API 基础地址。远程接口需使用 HTTPS，本机可用 HTTP，地址不能包含密钥或查询参数。'),
     );
   if (p.model !== undefined) p.model = p.model.trim();
   if (p.auth?.type === 'header' && !validHeader(p.auth.header ?? 'X-API-Key'))
-    throw Error('请填写有效的认证请求头名称，例如 X-API-Key。');
+    throw Error(tr('请填写有效的认证请求头名称，例如 X-API-Key。'));
   if (p.auth?.key_env != null && !envPattern.test(p.auth.key_env))
-    throw Error('请填写环境变量名，如 MEDIA_API_KEY。密钥请填在系统凭据库的 API Key 栏。');
-  if (!d.active.length) throw Error('请至少选择一项媒体能力。');
+    throw Error(tr('请填写环境变量名，如 MEDIA_API_KEY。密钥请填在系统凭据库的 API Key 栏。'));
+  if (!d.active.length) throw Error(tr('请至少选择一项媒体能力。'));
   for (const group of ['images', 'videos', 'audio'] as const) {
     if (!d.active.some((a) => routes[a][0] === group)) delete p[group];
   }
@@ -201,36 +233,36 @@ function cleanProfile(d: Draft, original?: Profile) {
     const allowed = new Set([op.model ?? p.model, ...(op.models ?? [])]);
     if (op.model_settings?.some((s) => !allowed.has(s.model)))
       throw Error(
-        `${labels[a]}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。`,
+        tr('{}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。', labels[a]),
       );
     op.path = op.path.trim();
     if (!route(op.path) || op.path.length > 512)
-      throw Error(`${labels[a]}的请求路径应为相对路径，请将域名放在 API 基础地址中。`);
+      throw Error(tr('{}的请求路径应为相对路径，请将域名放在 API 基础地址中。', labels[a]));
     if (op.poll) {
       if (!route(op.poll.path, true))
-        throw Error(`${labels[a]}的轮询路径需要包含一个 {id}，例如 jobs/{id}。`);
+        throw Error(tr('{}的轮询路径需要包含一个 {id}，例如 jobs/{id}。', labels[a]));
       if ((op.poll.interval ?? 3) >= (p.timeout ?? 660))
-        throw Error(`${labels[a]}的轮询间隔应小于请求超时。`);
-      if (op.poll.ready?.length === 0) throw Error(`${labels[a]}需要至少一个成功状态。`);
+        throw Error(tr('{}的轮询间隔应小于请求超时。', labels[a]));
+      if (op.poll.ready?.length === 0) throw Error(tr('{}需要至少一个成功状态。', labels[a]));
     }
     if ((a === 'image_to_image' && op.transport === 'multipart') || op.image_encoding) {
       const field = imageField(op.image_field, op.image_encoding, 1);
       if (!validImageField(field) || Object.hasOwn(op.params ?? {}, field))
         throw Error(
-          `${labels[a]}的参考图字段名无效或与已有参数重名。请使用 image、images 或接口指定的字段名。`,
+          tr('{}的参考图字段名无效或与已有参数重名。请使用 image、images 或接口指定的字段名。', labels[a]),
         );
     }
     if (acceptsImages(a) && op.transport !== 'multipart' && !op.body && !op.image_encoding)
-      throw Error(`${labels[a]}需要指定参考图格式，或在高级 JSON 中添加图片模板。`);
+      throw Error(tr('{}需要指定参考图格式，或在高级 JSON 中添加图片模板。', labels[a]));
   }
   return p;
 }
 export function saveDraft(cfg: Document | null, d: Draft): Document {
   const name = d.name.trim();
   if (!validName(name))
-    throw Error('接口名称须以英文字母开头，只能含字母、数字、下划线和短横线，最多 48 位。');
+    throw Error(tr('接口名称须以英文字母开头，只能含字母、数字、下划线和短横线，最多 48 位。'));
   if (cfg && name !== d.original && Object.hasOwn(cfg.profiles, name))
-    throw Error('此接口名称已存在，请换一个名称。');
+    throw Error(tr('此接口名称已存在，请换一个名称。'));
   const p = cleanProfile(d, d.original ? cfg?.profiles[d.original] : undefined);
   if (!cfg) return { version: 2, default: name, profiles: { [name]: p } };
   const profiles: Document['profiles'] = {};
