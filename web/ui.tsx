@@ -33,7 +33,6 @@ export type Model = {
   params?: Op['params'];
 };
 export type HistoryRow = {
-  assets?: { asset_id: string; relative_path: string }[];
   id: string;
   created: number;
   profile: string;
@@ -62,6 +61,7 @@ export type WebDavStatus = {
   synced?: boolean;
   error?: string;
 };
+export type ActivityQuery = { status: string; offset: number; history_offset: number };
 export type State = {
   root: string;
   request_scope: string;
@@ -73,7 +73,7 @@ export type State = {
   revision: string;
   version: string;
   models: Model[];
-  receipts: string[];
+  task_page: { status: string; offset: number; total: number; all_total: number; pollable: number };
   tasks: {
     resume_with: string;
     task_id: string;
@@ -85,7 +85,7 @@ export type State = {
     next_poll_at: number | null;
   }[];
   usage?: Usage;
-  history: { items: HistoryRow[]; total: number; priced: number; estimated_usd: number };
+  history: { items: HistoryRow[]; total: number; priced: number; estimated_usd: number; offset: number };
   webdav?: WebDavStatus;
 };
 

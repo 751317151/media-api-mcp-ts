@@ -108,6 +108,8 @@ async function studio(single = false) {
   await preview.arrayBuffer();
   return {
     root,
+    history: (id: string, auth = headers.Authorization) =>
+      fetch(`${origin}/api/history/${id}/assets`, { headers: { ...headers, Authorization: auth } }),
     input,
     output,
     dir,
@@ -225,8 +227,23 @@ describe('confirmed console image generation', () => {
     expect(await readdir(dir)).toHaveLength(2);
   });
   it('combines library and browser originals, blocks an overlapping submission and saves only results', async () => {
-    const { form, request, calls, selected, input, output, dir, name, state, started, release, root } =
-      await studio();
+    const {
+      form,
+      request,
+      calls,
+      selected,
+      input,
+      output,
+      dir,
+      name,
+      state,
+      started,
+      release,
+      root,
+      history,
+      config,
+      text,
+    } = await studio();
     const second = await makePng(11);
     const pending = request(form({}, [selected, second]));
     await started;
@@ -258,6 +275,17 @@ describe('confirmed console image generation', () => {
     const current = await state();
     expect(current.history).toMatchObject({ total: 1, items: [{ action: 'image_to_image', saved: 1 }] });
     expect(JSON.stringify(current)).not.toMatch(/PRIVATE_NAME|PRIVATE_PROMPT/);
+    const id = current.history.items[0].id;
+    expect((await history(id, 'invalid')).status).toBe(401);
+    expect(await (await history(id)).json()).toMatchObject({
+      assets: [{ asset_id: expect.stringMatching(/^asset:image:/) }],
+    });
+    expect(await (await history('0'.repeat(32))).json()).toEqual({ assets: [] });
+    await writeFile(config, JSON.stringify({ ...JSON.parse(text), history_days: 0 }));
+    expect(await (await history(id)).json()).toEqual({ assets: [] });
+    await writeFile(config, text);
+    await writeFile(result.files[0], second);
+    expect(await (await history(id)).json()).toEqual({ assets: [] });
   });
   it('prevents upload when the selected project file changes, or another tab changes the profile', async () => {
     const { form, request, dir, name, selected, calls, release, config, text } = await studio();

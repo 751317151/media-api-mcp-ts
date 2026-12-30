@@ -1,7 +1,8 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { consoleServer } from '../src/console.js';
-import { starter } from '../src/core/config.js';
+import { CONFIG_LIMIT, starter } from '../src/core/config.js';
 import {
   readWebDavSync,
   webdavGet,
@@ -260,6 +261,7 @@ describe('console WebDAV sync', () => {
     expect(JSON.parse(await readFile(`${config}.bak`, 'utf8'))).toEqual(first);
     expect(JSON.parse(await readFile(`${config}.webdav.json`, 'utf8'))).toEqual({
       etag: '"remote"',
+      revision: pulledBody.revision,
       url: dav.url,
       path: 'sync/config.json',
     });
@@ -286,6 +288,116 @@ describe('console WebDAV sync', () => {
     });
     expect(expired.status).toBe(409);
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(remote);
+  });
+  it.each([true, false])('limits the actual UTF-8 bytes before pulling, chunked=%s', async (chunked) => {
+    const raw = JSON.stringify(starter('https://example.org/v1', '模型', 'studio', 'none'));
+    const aligned = raw + ' '.repeat(CONFIG_LIMIT - Buffer.byteLength(raw));
+    const dav = await davServer({ text: aligned, chunked });
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, raw);
+    const pull = (revision: string) => send('/api/webdav', 'POST', { action: 'pull', revision });
+    const initial = await (await send('/api/state', 'GET')).json();
+    const ok = await pull(initial.revision);
+    expect(ok.status).toBe(200);
+    const current = await ok.json();
+    expect(dav.state.requests.filter((req) => req.startsWith('HEAD'))).toHaveLength(1);
+    const paths = [config, `${config}.bak`, `${config}.webdav.json`];
+    const snapshot = () => Promise.all(paths.map((path) => readFile(path, 'utf8')));
+    const before = await snapshot();
+    expect(Buffer.byteLength(before[0] ?? '')).toBe(CONFIG_LIMIT);
+    dav.state.text = `${aligned} `;
+    dav.state.etag = '"oversize"';
+    const failed = await pull(current.revision);
+    expect(failed.status).toBe(400);
+    expect(await failed.json()).toEqual({ error: '配置超过 4 MiB。' });
+    expect(await snapshot()).toEqual(before);
+    expect((await send('/api/state', 'GET')).status).toBe(200);
+  });
+  it('requires a known remote baseline and detects local edits, missing files and legacy sync records', async () => {
+    const raw = starter('https://example.org/v1', 'one', 'studio', 'none');
+    const dav = await davServer({ text: JSON.stringify({ ...raw, history_days: 9 }) });
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, JSON.stringify(raw));
+    const get = async () => (await send('/api/webdav', 'GET')).json();
+    const push = async (force = false) =>
+      send('/api/webdav', 'POST', {
+        action: 'push',
+        revision: (await (await send('/api/state', 'GET')).json()).revision,
+        force,
+      });
+    expect((await push()).status).toBe(409);
+    expect(dav.state.puts).toHaveLength(0);
+    await writeWebDavSync(config, { url: dav.url, path: 'config.json', etag: dav.state.etag });
+    expect((await get()).synced).toBe(false);
+    expect((await push()).status).toBe(409);
+    expect((await push(true)).status).toBe(200);
+    expect(dav.state.puts[0]?.ifMatch).toBe('"v1"');
+    expect((await get()).synced).toBe(true);
+    await writeFile(config, JSON.stringify({ ...raw, history_days: 12 }));
+    expect((await get()).synced).toBe(false);
+    expect((await push()).status).toBe(200);
+    expect((await get()).synced).toBe(true);
+    dav.state.text = null;
+    expect(await get()).toMatchObject({ exists: false, synced: false });
+  });
+  it('does not treat a missing or weak ETag as proof of synchronization', async () => {
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    const dav = await davServer({ text, noEtag: true });
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, text);
+    const { revision } = await (await send('/api/state', 'GET')).json();
+    const post = (action: string, force = false) =>
+      send('/api/webdav', 'POST', { revision, action, force });
+    expect((await (await post('pull')).json()).webdav.synced).toBe(false);
+    expect((await post('push')).status).toBe(409);
+    expect((await post('push', true)).status).toBe(200);
+    expect(dav.state.puts[0]?.ifMatch).toBe('*');
+    expect((await post('push')).status).toBe(409);
+    const weak = await davServer({ text });
+    weak.state.etag = 'W/"1"';
+    process.env.MEDIA_API_WEBDAV_URL = weak.url;
+    expect((await (await post('pull')).json()).webdav.synced).toBe(false);
+    expect((await post('push')).status).toBe(409);
+  });
+  it('rejects invalid UTF-8 and preserves an unrelated backup during a pull', async () => {
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    const malformed = Buffer.from(text);
+    malformed[malformed.indexOf('one')] = 0xff;
+    const bad = await davServer({ getBytes: malformed });
+    setEnv({ MEDIA_API_WEBDAV_URL: bad.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, text);
+    const { revision } = await (await send('/api/state', 'GET')).json();
+    const pull = () => send('/api/webdav', 'POST', { revision, action: 'pull' });
+    expect(await (await pull()).json()).toEqual({ error: 'WebDAV 上的配置不是有效的媒体配置。' });
+    await writeFile(`${config}.bak`, 'unrelated');
+    const valid = await davServer({ text: `${text} ` });
+    process.env.MEDIA_API_WEBDAV_URL = valid.url;
+    expect((await pull()).status).toBe(400);
+    expect(await readFile(config, 'utf8')).toBe(text);
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe('unrelated');
+    expect((await readdir(dirname(config))).sort()).toEqual(['config.json', 'config.json.bak']);
+  });
+  it.each(['metadata', 'refresh'])('reports a completed PUT despite a failed %s step', async (step) => {
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    const dav = await davServer({ headAfterPut: 503 });
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, text);
+    if (step === 'metadata') await mkdir(`${config}.webdav.json`);
+    const { revision } = await (await send('/api/state', 'GET')).json();
+    const response = await send('/api/webdav', 'POST', { revision, action: 'push' });
+    expect(response.status).toBe(200);
+    expect((await response.json()).webdav).toMatchObject({
+      synced: false,
+      error: expect.stringContaining(step === 'metadata' ? '无法保存同步记录' : '503'),
+    });
+    expect(dav.state.text).toBe(text);
+    expect(dav.state.puts).toHaveLength(1);
+    expect((await readdir(dirname(config))).filter((file) => file.endsWith('.part'))).toEqual([]);
   });
   it('keeps status readable when the remote is unreachable', async () => {
     const unreachable = await closedUrl();

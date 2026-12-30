@@ -50,6 +50,20 @@ function outputs(store: TaskStore, ids: string[]) {
     .all(...ids);
 }
 
+// 控制台只在展开记录时检查对应结果，版本已变化或不属于此项目的文件不返回。
+export async function historyAssets(config: string, root: string, cfg: Config, id: string) {
+  if (!cfg.history_days) return [];
+  const files = readStore(config, (store) => {
+    if (!store?.hasTable('file_versions')) return [];
+    return store.db
+      .prepare(`SELECT f.run,f.asset,v.version FROM request_files f
+      JOIN file_versions v USING(run,position) JOIN history h ON h.id=f.run
+      WHERE h.scope=? AND h.id=? AND h.created>? ORDER BY f.position`)
+      .all(hash(root), id, Date.now() - cfg.history_days * 86400000);
+  });
+  return (await verifiedOutputs(root, cfg, files)).get(id) ?? [];
+}
+
 export async function historyWithAssets(config: string, root: string, cfg: Config, limit = 20) {
   const empty = { items: [], total: 0, priced: 0, estimated_usd: 0 };
   if (!cfg.history_days) return empty;
@@ -63,10 +77,18 @@ export async function historyWithAssets(config: string, root: string, cfg: Confi
     return { history, files };
   });
   if (!snapshot) return empty;
+  const groups = await verifiedOutputs(root, cfg, snapshot.files);
+  return {
+    ...snapshot.history,
+    items: snapshot.history.items.map((row) => ({ ...row, assets: groups.get(String(row.id)) ?? [] })),
+  };
+}
+
+async function verifiedOutputs(root: string, cfg: Config, files: ReturnType<typeof outputs>) {
   const groups = new Map<string, { asset_id: string; relative_path: string }[]>();
   // Bound concurrent filesystem checks, including for a full page of multi-output jobs.
-  for (let i = 0; i < snapshot.files.length; i += 8) {
-    const batch = snapshot.files.slice(i, i + 8);
+  for (let i = 0; i < files.length; i += 8) {
+    const batch = files.slice(i, i + 8);
     const refs = await Promise.all(batch.map((f) => verified(root, cfg, f.asset, f.version)));
     batch.forEach((file, index) => {
       const ref = refs[index];
@@ -77,8 +99,5 @@ export async function historyWithAssets(config: string, root: string, cfg: Confi
       groups.set(key, items);
     });
   }
-  return {
-    ...snapshot.history,
-    items: snapshot.history.items.map((row) => ({ ...row, assets: groups.get(String(row.id)) ?? [] })),
-  };
+  return groups;
 }

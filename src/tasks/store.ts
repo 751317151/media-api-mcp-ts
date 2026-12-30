@@ -97,6 +97,7 @@ export class TaskStore {
           'PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; ' +
           'CREATE TABLE IF NOT EXISTS receipts (code TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,protected BLOB NOT NULL,owner TEXT,pid INTEGER);' +
           'CREATE INDEX IF NOT EXISTS by_scope ON receipts(scope,expires);' +
+          'CREATE INDEX IF NOT EXISTS recent_receipts ON receipts(scope,created);' +
           'CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,profile TEXT,action TEXT,status TEXT,requested INTEGER,saved INTEGER DEFAULT 0,estimated_usd REAL);' +
           'CREATE TABLE IF NOT EXISTS history_meta (id TEXT PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,model TEXT,price_source TEXT);' +
           'CREATE INDEX IF NOT EXISTS recent_history ON history(scope,created);' +
@@ -389,15 +390,15 @@ export class TaskStore {
       )
       .run(saved, saved, state, saved, key);
   }
-  history(root: string, limit: number, days = 30) {
+  history(root: string, limit: number, days = 30, offset = 0) {
     const scope = hash(root);
     const cutoff = Date.now() - days * 86400000;
     const meta = this.hasTable('history_meta');
     const items = this.db
       .prepare(
-        `SELECT h.id,created,profile,action,status,requested,saved,estimated_usd${meta ? ',model,price_source' : ''} FROM history h ${meta ? 'LEFT JOIN history_meta m ON m.id=h.id' : ''} WHERE scope=? AND created>? ORDER BY created DESC,h.rowid DESC LIMIT ?`,
+        `SELECT h.id,created,profile,action,status,requested,saved,estimated_usd${meta ? ',model,price_source' : ''} FROM history h ${meta ? 'LEFT JOIN history_meta m ON m.id=h.id' : ''} WHERE scope=? AND created>? ORDER BY created DESC,h.rowid DESC LIMIT ? OFFSET ?`,
       )
-      .all(scope, cutoff, limit);
+      .all(scope, cutoff, limit, offset);
     const totals = this.db
       .prepare(
         'SELECT COALESCE(SUM(estimated_usd),0) AS estimate,COUNT(*) AS total,COUNT(estimated_usd) AS priced FROM history WHERE scope=? AND created>?',

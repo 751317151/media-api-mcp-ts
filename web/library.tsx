@@ -1,5 +1,6 @@
 import { Image, Images, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GALLERY_PAGE_SIZE, MAX_TAG_BATCH } from '../src/core/limits.js';
 import { request } from './api.js';
 import { tr } from './i18n.js';
 import { bands, Empty, Heading, type Kind, labels, time } from './ui.js';
@@ -104,13 +105,12 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   const [allTags, setAllTags] = useState<string[]>([]);
   const [tag, setTag] = useState('');
   const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [kind, setKind] = useState('');
   const [sort, setSort] = useState('newest');
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [loading, setLoading] = useState<'initial' | 'refresh' | 'more' | 'idle'>('initial');
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDraft, setBatchDraft] = useState('');
   const [batchBusy, setBatchBusy] = useState(false);
@@ -125,86 +125,89 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   const [tagError, setTagError] = useState('');
   const [tagNotice, setTagNotice] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
-  // 输入停顿后再请求服务端，避免逐字触发素材查询；当前列表仍即时做客户端过滤。
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query), 250);
-    return () => window.clearTimeout(timer);
-  }, [query]);
-  // 服务端筛选、排序与分页：参数变化或刷新标记变化时重新加载第一页。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick 用于标签保存后强制重新拉取。
-  useEffect(() => {
-    const abort = new AbortController();
-    const params = new URLSearchParams({ sort, offset: '0', limit: '120' });
-    if (debouncedQuery.trim()) params.set('query', debouncedQuery.trim());
-    if (kind) params.set('kind', kind);
-    if (tag) params.set('tag', tag);
-    setError('');
-    void request(`/api/files?${params}`, { signal: abort.signal })
-      .then((r) => r.json())
-      .then((data: FilesResponse) => {
-        if (abort.signal.aborted) return;
-        setItems(data.items);
+  const tagSession = useRef(0);
+  const pages = useRef<AbortController | null>(null);
+  // 首屏和后续页共享当前筛选的取消信号。去重不会改变服务端给出的下一页位置。
+  const loadPage = useCallback(
+    async (offset: number, signal: AbortSignal) => {
+      if (signal.aborted) return;
+      const params = new URLSearchParams({
+        sort,
+        offset: String(offset),
+        limit: String(GALLERY_PAGE_SIZE),
+      });
+      if (query.trim()) params.set('query', query.trim());
+      if (kind) params.set('kind', kind);
+      if (tag) params.set('tag', tag);
+      setError('');
+      if (offset) setLoading('more');
+      try {
+        const response = await request(`/api/files?${params}`, { signal });
+        const data = (await response.json()) as FilesResponse;
+        if (signal.aborted) return;
+        setItems((current) => {
+          if (!offset) return data.items;
+          const seen = new Set(current.map((item) => item.asset_id));
+          return [...current, ...data.items.filter((item) => !seen.has(item.asset_id))];
+        });
         setTotal(data.total);
         setAllTotal(data.all_total);
-        setAllTags(data.tags ?? []);
-      })
-      .catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setBusy(false);
-      });
-    return () => abort.abort();
-  }, [debouncedQuery, kind, tag, sort, reloadTick]);
-  // 加载下一页并去重追加，服务端参数与首屏保持一致。
-  const loadMore = async () => {
-    const params = new URLSearchParams({ sort, offset: String(items.length), limit: '120' });
-    if (debouncedQuery.trim()) params.set('query', debouncedQuery.trim());
-    if (kind) params.set('kind', kind);
-    if (tag) params.set('tag', tag);
-    setLoadingMore(true);
+        setAllTags(data.tags);
+        setNextOffset(data.next_offset);
+      } catch (e) {
+        if (signal.aborted) return;
+        // 首屏失败时旧结果属于上次筛选。后续页失败只需重试该页，保留当前选择。
+        if (!offset) {
+          setItems([]);
+          setTotal(0);
+          setNextOffset(null);
+        }
+        setError((e as Error).message);
+      } finally {
+        if (!signal.aborted) setLoading('idle');
+      }
+    },
+    [query, kind, tag, sort],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 保存标签后重新读取目录。
+  useEffect(() => {
+    const controller = new AbortController();
+    pages.current = controller;
     setError('');
-    try {
-      const r = await request(`/api/files?${params}`);
-      const data = (await r.json()) as FilesResponse;
-      setItems((current) => {
-        const seen = new Set(current.map((item) => item.asset_id));
-        return [...current, ...data.items.filter((item) => !seen.has(item.asset_id))];
-      });
-      setTotal(data.total);
-      setAllTotal(data.all_total);
-      setAllTags(data.tags ?? []);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoadingMore(false);
-    }
+    setNextOffset(null);
+    setSelectedIds(new Set());
+    setLoading((current) => (current === 'initial' ? current : 'refresh'));
+    const timer = window.setTimeout(() => void loadPage(0, controller.signal), query.trim() ? 250 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadPage, query, reloadTick]);
+  const refreshing = loading === 'refresh';
+  const retryPage = () => {
+    if (nextOffset !== null && pages.current) void loadPage(nextOffset, pages.current.signal);
+    else setReloadTick((n) => n + 1);
   };
-  // 客户端即时过滤与排序，等待服务端结果期间也能快速缩小当前列表。
   const needle = query.trim().toLowerCase();
-  const filtered = items
-    .filter(
-      (item) =>
-        (!tag || item.tags?.includes(tag)) &&
-        (!kind || item.kind === kind) &&
-        (!needle || item.name.toLowerCase().includes(needle)),
-    )
-    .sort((a, b) =>
-      sort === 'largest'
-        ? b.bytes - a.bytes
-        : sort === 'name'
-          ? a.name.localeCompare(b.name)
-          : b.modified - a.modified,
-    );
+  const filtered = refreshing
+    ? items.filter(
+        (item) =>
+          (!tag || item.tags?.includes(tag)) &&
+          (!kind || item.kind === kind) &&
+          (!needle || item.name.toLowerCase().includes(needle)),
+      )
+    : items;
+  const tags = tag && !allTags.includes(tag) ? [tag, ...allTags] : allTags;
   const filtersActive = !!query.trim() || !!kind || !!tag;
+  const selectable = filtered.slice(0, MAX_TAG_BATCH);
   const toggleSelect = (assetId: string) =>
     setSelectedIds((current) => {
       const next = new Set(current);
       if (next.has(assetId)) next.delete(assetId);
-      else next.add(assetId);
+      else if (next.size < MAX_TAG_BATCH) next.add(assetId);
       return next;
     });
-  // 批量应用或清除标签：服务端逐项校验素材后返回更新结果，随后刷新列表。
+  // 服务端先逐项核验素材，再一次提交所有标签。
   const applyBatch = async (tags: string[]) => {
     setBatchBusy(true);
     setBatchError('');
@@ -212,6 +215,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
     try {
       const r = await request('/api/tags/batch', {
         method: 'POST',
+        timeoutMs: 120_000,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ asset_ids: [...selectedIds], tags }),
       });
@@ -244,6 +248,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   };
   // 保存单条标签：支持逗号或中文逗号分隔，去重后交给本地标签接口校验。
   const saveTags = async (assetId: string) => {
+    const session = tagSession.current;
     const tags = parseTags(tagDraft);
     setTagBusy(true);
     setTagError('');
@@ -258,58 +263,82 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
       setItems((current) =>
         current.map((item) => (item.asset_id === assetId ? { ...item, tags: saved.tags } : item)),
       );
-      setSelected((current) => (current ? { ...current, tags: saved.tags } : current));
+      setSelected((current) =>
+        current?.asset_id === assetId ? { ...current, tags: saved.tags } : current,
+      );
       setAllTags((current) => [...new Set([...current, ...saved.tags])].sort());
-      setTagDraft(saved.tags.join(', '));
-      setTagNotice(tr('标签已保存。'));
+      if (session === tagSession.current) {
+        setTagDraft(saved.tags.join(', '));
+        setTagNotice(tr('标签已保存。'));
+      }
       setReloadTick((n) => n + 1);
     } catch (e) {
-      setTagError((e as Error).message);
+      if (session === tagSession.current) setTagError((e as Error).message);
     } finally {
       setTagBusy(false);
     }
   };
+  const previewKind = selected?.kind;
+  const previewName = selected?.name;
+  const failedPreview = () => {
+    setPreview('');
+    setPreviewError(tr('无法预览。可从下方路径打开原文件。'));
+  };
   useEffect(() => {
-    if (!selected) return;
+    if (!previewKind || !previewName) return;
     if (!dialog.current?.open) dialog.current?.showModal();
-    const abort = new AbortController();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const endpoint = `/api/preview/${previewKind}/${encodeURIComponent(previewName)}`;
     let objectUrl = '';
-    void request(`/api/preview/${selected.kind}/${encodeURIComponent(selected.name)}`, {
-      signal: abort.signal,
-      // 音视频预览最大 96 MiB，放宽读取超时。
-      timeoutMs: 60_000,
-    })
-      .then((r) => {
-        if (!abort.signal.aborted) setImageRevision(r.headers.get('X-Image-Revision') ?? '');
-        return r.blob();
-      })
-      .then((blob) => {
-        if (!abort.signal.aborted) {
-          objectUrl = URL.createObjectURL(blob);
-          setPreview(objectUrl);
-        }
-      })
-      .catch(() => {
-        if (!abort.signal.aborted) setPreviewError(tr('无法预览。可从下方路径打开原文件。'));
-      });
-    return () => {
-      abort.abort();
+    let playback = '';
+    const revoke = () => {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (playback) void request(playback, { method: 'DELETE', keepalive: true }).catch(() => {});
     };
-  }, [selected]);
+    async function load() {
+      if (previewKind === 'image') {
+        const response = await request(endpoint, { signal, timeoutMs: 60_000 });
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setImageRevision(response.headers.get('X-Image-Revision') ?? '');
+        setPreview(objectUrl);
+        return;
+      }
+      // 只向播放器提供本机的短期地址。若对话框在创建期间已关闭，取得地址后立即撤销。
+      const response = await request(endpoint, { method: 'POST' });
+      const { url } = await response.json();
+      if (typeof url !== 'string' || !/^\/api\/play\/[a-f0-9]{32}$/.test(url)) throw new Error();
+      playback = url;
+      if (signal.aborted) revoke();
+      else setPreview(playback);
+    }
+    void load().catch(() => {
+      if (!signal.aborted) setPreviewError(tr('无法预览。可从下方路径打开原文件。'));
+    });
+    return () => {
+      controller.abort();
+      revoke();
+    };
+  }, [previewKind, previewName]);
   return (
     <>
       <Heading overline="WORKSPACE / LIBRARY" title={tr('项目素材')}>
         {tr('查看当前工作区的素材，支持筛选、排序与分批加载。预览从本机读取，不会重新访问供应商。')}
       </Heading>
-      {busy ? (
-        <Empty>{tr('正在读取素材…')}</Empty>
-      ) : error ? (
+      {error && (
         <p role="alert" className="notice error">
-          {error}
+          {error}{' '}
+          <button type="button" className="secondary" onClick={retryPage}>
+            {tr('刷新')}
+          </button>
         </p>
-      ) : allTotal > 0 || filtersActive ? (
-        <div className="library-list">
+      )}
+      {loading === 'initial' ? (
+        <Empty>{tr('正在读取素材…')}</Empty>
+      ) : allTotal > 0 || filtersActive || refreshing || error ? (
+        <div className="library-list" aria-busy={loading !== 'idle'}>
           <div className="library-filters">
             <label className="field">
               <span>{tr('搜索素材')}</span>
@@ -330,12 +359,12 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                 ))}
               </select>
             </label>
-            {allTags.length > 0 && (
+            {tags.length > 0 && (
               <label className="field">
                 <span>{tr('素材标签')}</span>
                 <select value={tag} aria-label={tr('素材标签')} onChange={(e) => setTag(e.target.value)}>
                   <option value="">{tr('全部标签')}</option>
-                  {allTags.map((label) => (
+                  {tags.map((label) => (
                     <option key={label}>{label}</option>
                   ))}
                 </select>
@@ -350,27 +379,36 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
               </select>
             </label>
             <span className="count" aria-live="polite">
-              {tr('{} 项', filtered.length)}
+              {!refreshing && filtered.length < total
+                ? tr('已加载 {} / {} 项', filtered.length, total)
+                : tr('{} 项', filtered.length)}
             </span>
           </div>
           <div className="batch-tags">
             <label className="check-label">
               <input
                 type="checkbox"
-                checked={filtered.length > 0 && filtered.every((item) => selectedIds.has(item.asset_id))}
+                disabled={batchBusy || refreshing || !selectable.length}
+                checked={
+                  selectable.length > 0 && selectable.every((item) => selectedIds.has(item.asset_id))
+                }
                 onChange={(e) =>
                   setSelectedIds(
-                    e.target.checked ? new Set(filtered.map((item) => item.asset_id)) : new Set(),
+                    e.target.checked ? new Set(selectable.map((item) => item.asset_id)) : new Set(),
                   )
                 }
               />
-              {tr('全选')}
+              {filtered.length > MAX_TAG_BATCH ? tr('选择前 {} 项', MAX_TAG_BATCH) : tr('全选')}
             </label>
             <span className="count">{tr('已选择 {} 项', selectedIds.size)}</span>
+            {filtered.length > MAX_TAG_BATCH && (
+              <span className="field-help">{tr('每次最多选择 {} 项。', MAX_TAG_BATCH)}</span>
+            )}
             <label className="field">
               <span>{tr('批量标签')}</span>
               <input
                 value={batchDraft}
+                disabled={batchBusy}
                 placeholder={tr('用逗号分隔，最多 16 个')}
                 onChange={(e) => setBatchDraft(e.target.value)}
               />
@@ -378,7 +416,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
             <button
               type="button"
               className="secondary"
-              disabled={batchBusy || !selectedIds.size || !batchDraft.trim()}
+              disabled={batchBusy || !selectedIds.size || !parseTags(batchDraft).length}
               onClick={() => void applyBatch(parseTags(batchDraft))}
             >
               {tr('应用标签')}
@@ -421,6 +459,11 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                     className="asset-select"
                     aria-label={tr('选择 {}', item.name)}
                     checked={selectedIds.has(item.asset_id)}
+                    disabled={
+                      batchBusy ||
+                      refreshing ||
+                      (selectedIds.size >= MAX_TAG_BATCH && !selectedIds.has(item.asset_id))
+                    }
                     onChange={() => toggleSelect(item.asset_id)}
                   />
                   <button
@@ -428,6 +471,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                     className="asset-row"
                     onClick={() => {
                       setPreview('');
+                      setImageRevision('');
                       setPreviewError('');
                       setTagDraft(item.tags?.join(', ') ?? '');
                       setTagError('');
@@ -452,18 +496,13 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                 </div>
               );
             })
-          ) : (
+          ) : error ? null : (
             <Empty>{tr('没有符合筛选条件的素材。')}</Empty>
           )}
-          {items.length < total && (
+          {nextOffset !== null && (
             <div className="library-more">
-              <button
-                type="button"
-                className="secondary"
-                disabled={loadingMore}
-                onClick={() => void loadMore()}
-              >
-                {loadingMore ? tr('加载中…') : tr('加载更多')}
+              <button type="button" className="secondary" disabled={loading !== 'idle'} onClick={retryPage}>
+                {loading === 'more' ? tr('加载中…') : tr('加载更多')}
               </button>
             </div>
           )}
@@ -474,6 +513,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
       <dialog
         ref={dialog}
         onClose={() => {
+          tagSession.current++;
           setSelected(undefined);
           setPreview('');
         }}
@@ -497,10 +537,10 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                 <img src={preview} alt={selected.name} />
               ) : selected.kind === 'video' ? (
                 // biome-ignore lint/a11y/useMediaCaption: Locally generated assets may have no caption track.
-                <video src={preview} controls />
+                <video src={preview} controls preload="metadata" onError={failedPreview} />
               ) : (
                 // biome-ignore lint/a11y/useMediaCaption: Raw local audio need not have captions.
-                <audio src={preview} controls />
+                <audio src={preview} controls preload="metadata" onError={failedPreview} />
               )
             ) : (
               <p role="status">{previewError || tr('正在加载预览…')}</p>
@@ -514,6 +554,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
                 <span>{tr('素材标签')}</span>
                 <input
                   value={tagDraft}
+                  disabled={tagBusy}
                   placeholder={tr('用逗号分隔，最多 16 个')}
                   onChange={(e) => setTagDraft(e.target.value)}
                 />

@@ -86,23 +86,21 @@ function running(pid: unknown, deadline: unknown, now: number) {
   return !!pid && Number(deadline) > now && alive(Number(pid));
 }
 
-export function activeRequests(config: string, root: string) {
-  return readStore(config, (store) => {
-    if (!store?.hasTable('request_runs')) return [];
-    const now = Date.now();
-    return store.db
-      .prepare(
-        'SELECT id,created,pid,deadline,phase FROM request_runs WHERE scope=? AND pid IS NOT NULL AND deadline>? ORDER BY created DESC',
-      )
-      .all(hash(root), now)
-      .filter((r) => running(r.pid, r.deadline, now))
-      .map((r) => ({
-        id: r.id,
-        phase: r.phase,
-        created: r.created,
-        elapsed_ms: Math.max(0, now - Number(r.created)),
-      }));
-  });
+export function activeRequests(store: TaskStore | undefined, root: string) {
+  if (!store?.hasTable('request_runs')) return [];
+  const now = Date.now();
+  return store.db
+    .prepare(
+      'SELECT id,created,pid,deadline,phase FROM request_runs WHERE scope=? AND pid IS NOT NULL AND deadline>? ORDER BY created DESC',
+    )
+    .all(hash(root), now)
+    .filter((r) => running(r.pid, r.deadline, now))
+    .map((r) => ({
+      id: r.id,
+      phase: r.phase,
+      created: r.created,
+      elapsed_ms: Math.max(0, now - Number(r.created)),
+    }));
 }
 
 function snapshot(store: TaskStore, root: string, key: string, days: number) {

@@ -6,7 +6,7 @@ import type { Network } from './core/transport.js';
 import { type Context, workspace } from './core/workspace.js';
 import { getAsset, listAssets } from './media/catalog.js';
 import type { FileInput } from './providers/adapter.js';
-import { listTasks, readTags, setTags } from './tasks/directory.js';
+import { listTasks, readTags, setTags, setTagsBatch } from './tasks/directory.js';
 import { LimitError, usageReport } from './tasks/limits.js';
 import { historyWithAssets, provenance } from './tasks/provenance.js';
 import { Runner, validateRequest } from './tasks/runner.js';
@@ -129,6 +129,26 @@ export class Gateway {
       this.active--;
       this.waiters.values().next().value?.();
     };
+  }
+  // The console validates a whole selection against one workspace before taking the SQLite write lock.
+  async tagAssets(ids: string[], tags: string[], ctx: Context) {
+    const config = configPath(ctx.config);
+    const cfg = await loadConfig(config);
+    const root = await workspace(undefined, ctx);
+    const signal = ctx.signal ?? new AbortController().signal;
+    const release = await this.acquire(cfg.max_concurrency, signal);
+    try {
+      const assets = [...new Set(ids)];
+      for (const id of assets) {
+        signal.throwIfAborted();
+        await getAsset(root, cfg, id, false);
+      }
+      signal.throwIfAborted();
+      const saved = setTagsBatch(config, root, assets, tags);
+      return assets.map((asset_id) => ({ asset_id, tags: saved }));
+    } finally {
+      release();
+    }
   }
   async call(name: string, input: unknown, ctx: Context = {}, upload?: Upload): Promise<CallToolResult> {
     const trace = new Trace();

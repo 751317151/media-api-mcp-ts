@@ -2190,6 +2190,12 @@ describe('long tasks', () => {
       monthly_remaining_usd: 0.97,
       profiles: { studio: { daily_used_usd: 0.03, monthly_used_usd: 0.03 } },
     });
+    const status = await call('media_status');
+    expect(status.structuredContent).toMatchObject({
+      budget: { daily_usd: 0.05, monthly_usd: 1, profiles: usage.structuredContent?.profiles },
+      profiles: { studio: { configured: true } },
+    });
+    expect(status.structuredContent?.budget).not.toHaveProperty('daily');
     expect(calls).toHaveLength(1);
   });
   it('quotes model overrides, explicit unknowns and shared balances without reserving', async () => {

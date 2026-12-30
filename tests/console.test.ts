@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { consoleServer } from '../src/console.js';
 import { starter } from '../src/core/config.js';
+import { taskSnapshot } from '../src/tasks/directory.js';
+import { usageReport } from '../src/tasks/limits.js';
 import { hash, TaskStore } from '../src/tasks/store.js';
 import { makePng, sandbox, wav } from './support.js';
 
@@ -111,6 +113,95 @@ describe('local operator console', () => {
     expect(receipts).toHaveLength(101);
     expect(tasks).toHaveLength(101);
     expect(tasks.at(-1)).toMatchObject({ task_id: oldest, resume_with: 'media_run_workflow' });
+    const paged = await (await call('/api/state?paged=1')).json();
+    expect(paged.tasks).toHaveLength(10);
+    expect(paged.task_page).toEqual({
+      total: 101,
+      all_total: 101,
+      pollable: 101,
+      offset: 0,
+      status: 'all',
+    });
+    expect(paged).not.toHaveProperty('receipts');
+    const last = await (await call('/api/activity?offset=100')).json();
+    expect(last.tasks).toEqual([tasks.at(-1)]);
+    const workflow = await (await call('/api/activity?status=workflow')).json();
+    expect(workflow.tasks).toEqual(last.tasks);
+    expect(workflow.task_page).toMatchObject({ total: 1, all_total: 101, offset: 0, status: 'workflow' });
+    expect(taskSnapshot(config, root)).toHaveLength(101);
+  });
+  it('keeps polling for hidden pending work and pages history independently from receipts', async () => {
+    const { root, other, config, call } = await fixture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    const now = Date.now();
+    for (let i = 0; i < 13; i++) {
+      const id = i.toString(16).padStart(32, '0');
+      store.db
+        .prepare('INSERT INTO receipts VALUES(?,?,?,?,?,NULL,?)')
+        .run(
+          id,
+          hash(i === 12 ? other : root),
+          now - i,
+          now + 60000,
+          Buffer.alloc(1),
+          i === 11 ? process.pid : null,
+        );
+      store.db
+        .prepare('INSERT INTO task_info(code,kind) VALUES(?,?)')
+        .run(id, i === 10 ? 'content' : 'download');
+      store.record(
+        i === 12 ? other : root,
+        { profile: 'studio', action: 'image', count: 1, status: 'completed', cost: 0.25 },
+        30,
+        id,
+      );
+    }
+    const first = await (await call('/api/activity')).json();
+    expect(first.tasks).toHaveLength(10);
+    expect(first.task_page).toEqual({ total: 12, all_total: 12, pollable: 2, status: 'all', offset: 0 });
+    expect(first.history.items).toHaveLength(10);
+    expect(first.history).toMatchObject({ total: 12, priced: 12, estimated_usd: 3, offset: 0 });
+    expect(first.history.items[0]).not.toHaveProperty('assets');
+    const second = await (await call('/api/activity?history_offset=10&status=in_use')).json();
+    expect(second.tasks).toMatchObject([{ status: 'in_use', kind: 'download' }]);
+    expect(second.history).toMatchObject({ total: 12, offset: 10 });
+    expect(second.history.items).toHaveLength(2);
+    expect(new Set([...first.history.items, ...second.history.items].map((item) => item.id)).size).toBe(12);
+    const pending = await (await call('/api/activity?status=pending')).json();
+    expect(pending.tasks).toMatchObject([{ status: 'pending', content_pending: true }]);
+    const downloads = await (await call('/api/activity?status=download&offset=10')).json();
+    expect(downloads.tasks).toHaveLength(0);
+    expect(downloads.task_page).toMatchObject({ total: 10, all_total: 12, pollable: 2 });
+    await writeFile(config, JSON.stringify({ ...cfg, history_days: 0, budget: { daily_usd: 1 } }));
+    const updated = await (await call('/api/activity')).json();
+    expect(updated.revision).not.toBe(first.revision);
+    expect(updated.history.items).toHaveLength(0);
+    expect(updated.usage.daily_remaining_usd).toBe(1);
+    for (const query of ['offset=-1', 'history_offset=1.5', 'offset=9007199254740992', 'status=invalid'])
+      expect((await call(`/api/activity?${query}`)).status).toBe(400);
+  });
+  it('aggregates seven UTC days across a month boundary, retaining empty days and unknown prices', async () => {
+    const { config } = await sandbox();
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    const day = 86400000,
+      now = Date.UTC(2026, 2, 1);
+    const add = store.db.prepare('INSERT INTO usage_limits VALUES(?,?,?,?,NULL)');
+    add.run('old', now - 6 * day - 1, 999999, 'old');
+    add.run('first', now - 6 * day, 1000, 'first');
+    add.run('yesterday', now - 1, 25000, 'studio');
+    add.run('unknown', now, null, 'unknown');
+    add.run('one', now, 10000, 'studio');
+    add.run('two', now, 15000, 'studio');
+    const usage = usageReport({ monthly_usd: 1 }, store, now);
+    expect(usage.daily.map((item) => item.used_usd)).toEqual([0.001, 0, 0, 0, 0, 0.025, 0.025]);
+    expect(usage.daily.at(0)?.date).toBe('2026-02-23');
+    expect(usage.daily.at(-1)?.date).toBe('2026-03-01');
+    expect(usage.monthly_remaining_usd).toBe(0.975);
+    expect(usage.profiles).toEqual({ studio: { daily_used_usd: 0.025, monthly_used_usd: 0.025 } });
   });
   it('serializes edits across console instances and refuses busy or unrelated backups', async () => {
     const { config, call, root } = await fixture();
@@ -140,6 +231,16 @@ describe('local operator console', () => {
     expect((await call('/api/config', { revision: next.revision, config: cfg })).status).toBe(400);
     expect(await readFile(`${config}.bak`, 'utf8')).toBe('unrelated');
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(next.config);
+  });
+  it('preserves an existing empty backup until it has been checked by the user', async () => {
+    const { config, call } = await fixture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    await writeFile(`${config}.bak`, '');
+    const { revision } = await (await call('/api/state')).json();
+    expect((await call('/api/config', { revision, config: { ...cfg, history_days: 5 } })).status).toBe(400);
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe('');
+    expect(await readFile(config, 'utf8')).toBe(JSON.stringify(cfg));
   });
   it('recovers a stale config lock left by an exited process', async () => {
     const { config, call } = await fixture();
@@ -252,6 +353,18 @@ describe('local operator console', () => {
     const response = await call('/api/state');
     expect(response.status).toBe(400);
     expect(await response.text()).not.toContain('PRIVATE_TOKEN');
+  });
+  it('leaves no staging files or locks if the existing backup cannot be validated', async () => {
+    const { config, call } = await fixture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    await writeFile(`${config}.bak`, 'unrelated');
+    const { revision } = await (await call('/api/state')).json();
+    const result = await call('/api/config', { revision, config: { ...cfg, history_days: 8 } });
+    expect(result.status).toBe(400);
+    expect((await readdir(dirname(config))).sort()).toEqual(['config.json', 'config.json.bak']);
+    expect(await readFile(config, 'utf8')).toBe(JSON.stringify(cfg));
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe('unrelated');
   });
   it('restores the previous backup with revision protection and keeps the replaced config as backup', async () => {
     const { config, root, base, token, call } = await fixture();
@@ -514,9 +627,10 @@ describe('local operator console', () => {
     const empty = await (await call('/api/activity')).json();
     expect(empty).toEqual({
       active_requests: [],
-      receipts: [],
+      revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+      task_page: { total: 0, all_total: 0, pollable: 0, status: 'all', offset: 0 },
       tasks: [],
-      history: { items: [], total: 0, priced: 0, estimated_usd: 0 },
+      history: { items: [], total: 0, priced: 0, estimated_usd: 0, offset: 0 },
     });
     const cfg = {
       ...starter('https://example.org/v1', 'one', 'studio', 'none'),
@@ -533,7 +647,45 @@ describe('local operator console', () => {
       daily: expect.any(Array),
     });
     expect(body.usage.daily).toHaveLength(7);
-    expect(body).toMatchObject({ active_requests: [], receipts: [], tasks: [] });
+    expect(body).toMatchObject({ active_requests: [], tasks: [] });
+    expect(body).not.toHaveProperty('receipts');
+  });
+  it('accepts a full gallery page of tags and rolls the entire batch back on validation or SQL errors', async () => {
+    const { config, root, call, base, token } = await fixture();
+    await writeFile(config, JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none')));
+    const out = join(root, 'art_source/images');
+    await mkdir(out, { recursive: true });
+    const png = await makePng();
+    const names = Array.from(
+      { length: 121 },
+      (_, i) => `20261230120000-${i.toString(16).padStart(8, '0')}-abc-1.png`,
+    );
+    await Promise.all(names.map((name) => writeFile(join(out, name), png)));
+    const first = await (await call('/api/files?sort=name')).json();
+    expect(first.next_offset).toBe(120);
+    const ids = first.items.map((item: { asset_id: string }) => item.asset_id) as string[];
+    const post = (asset_ids: string[], tags: string[]) =>
+      fetch(`${base}/api/tags/batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, Origin: base, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ asset_ids, tags }),
+      });
+    const tagged = async () => (await (await call('/api/files?tag=before')).json()).total;
+    expect((await post([...ids, 'extra'], ['before'])).status).toBe(400);
+    expect((await post(ids, ['before', 'before'])).status).toBe(200);
+    expect(await tagged()).toBe(120);
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    store.db.exec(
+      `CREATE TRIGGER fail_second BEFORE DELETE ON asset_tags WHEN OLD.asset='${ids[1]}' BEGIN SELECT RAISE(ABORT,'stop'); END`,
+    );
+    expect((await post(ids.slice(0, 2), [])).status).toBe(400);
+    expect(await tagged()).toBe(120);
+    store.db.exec('DROP TRIGGER fail_second');
+    await rm(join(out, names[1] as string));
+    expect((await post(ids.slice(0, 2), ['changed'])).status).toBe(400);
+    expect(await tagged()).toBe(119);
+    expect((await (await call('/api/files?tag=changed')).json()).total).toBe(0);
   });
   it('filters, sorts, pages and batch-tags project assets on the server', async () => {
     const { config, root, base, token, call } = await fixture();

@@ -39,6 +39,7 @@ export const en: Record<string, string> = {
   '{} 张原图（含元数据）和': '{} original image(s) (with metadata) and ',
   '{} 秒': '{}s',
   '{} 项': '{} items',
+  '已加载 {} / {} 项': 'Loaded {} of {} items',
   '{}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。':
     '{} still has per-model settings for a removed model. Restore the model or update model_settings in the advanced JSON.',
   '{}单次估价（美元）': '{} estimated cost per request (USD)',
@@ -663,8 +664,8 @@ export const en: Record<string, string> = {
   '已上传配置到 WebDAV。': 'Configuration uploaded to WebDAV.',
   '已从 WebDAV 拉取配置。': 'Configuration pulled from WebDAV.',
   远端配置已变化: 'Remote configuration changed',
-  'WebDAV 上的配置已被其他设备修改。强制上传会覆盖远端版本，是否继续？':
-    'The configuration on WebDAV was changed by another device. Forcing an upload will overwrite the remote version. Continue?',
+  '远端版本无法核实或已被其他设备修改。强制上传会覆盖远端配置，是否继续？':
+    'The remote version is unverified or was changed by another device. Force upload and overwrite the remote configuration?',
   强制上传: 'Force upload',
   '上传到 WebDAV': 'Upload to WebDAV',
   '将把当前已保存的本地配置上传到 {}。': 'The saved local configuration will be uploaded to {}.',
@@ -689,6 +690,8 @@ export const en: Record<string, string> = {
   '已更新 {} 项素材标签。': 'Updated tags for {} assets.',
   '已清除 {} 项素材标签。': 'Cleared tags for {} assets.',
   全选: 'Select all',
+  '选择前 {} 项': 'Select the first {}',
+  '每次最多选择 {} 项。': 'Select up to {} assets at a time.',
   '已选择 {} 项': '{} selected',
   批量标签: 'Batch tags',
   应用标签: 'Apply tags',

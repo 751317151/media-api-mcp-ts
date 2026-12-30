@@ -53,34 +53,38 @@ export function balances(b: Config['budget'], store?: TaskStore, now = Date.now(
   };
 }
 // 汇总共享预算余额，并按接口拆分当日与本月已记录费用（按 UTC 结算）。
-// daily 返回最近 7 个 UTC 自然日的已记录费用，用于控制台展示简单趋势。
-export function usageReport(b: Config['budget'], store?: TaskStore, now = Date.now()) {
+export function budgetSummary(b: Config['budget'], store?: TaskStore, now = Date.now()) {
   const summary = balances(b, store, now);
   const profiles: Record<string, { daily_used_usd: number; monthly_used_usd: number }> = {};
-  const buckets = new Map<number, number>();
-  const dayStart = (value: number) => Math.floor(value / 86400000) * 86400000;
-  const today = dayStart(now);
+  const today = Math.floor(now / 86400000) * 86400000;
   if (store?.hasTable('usage_limits')) {
     const utc = new Date(now);
     const month = Date.UTC(utc.getUTCFullYear(), utc.getUTCMonth(), 1);
-    const day = Math.floor(now / 86400000) * 86400000;
     const rows = store.db
       .prepare(
         'SELECT profile,SUM(micros) AS monthly,SUM(CASE WHEN created>=? THEN micros ELSE 0 END) AS daily FROM usage_limits WHERE created>=? AND micros IS NOT NULL AND profile IS NOT NULL GROUP BY profile ORDER BY profile',
       )
-      .all(day, month);
+      .all(today, month);
     for (const row of rows)
       profiles[String(row.profile)] = {
         daily_used_usd: Number(row.daily ?? 0) / unit,
         monthly_used_usd: Number(row.monthly ?? 0) / unit,
       };
+  }
+  return { ...summary, profiles };
+}
+
+// 最近 7 个 UTC 自然日的费用只在用量报告和控制台查询时计算。
+export function usageReport(b: Config['budget'], store?: TaskStore, now = Date.now()) {
+  const summary = budgetSummary(b, store, now);
+  const today = Math.floor(now / 86400000) * 86400000;
+  const buckets = new Map<number, number>();
+  if (store?.hasTable('usage_limits')) {
     const trend = store.db
-      .prepare('SELECT created,micros FROM usage_limits WHERE created>=? AND micros IS NOT NULL')
-      .all(today - 6 * 86400000);
-    for (const row of trend) {
-      const key = dayStart(Number(row.created));
-      buckets.set(key, (buckets.get(key) ?? 0) + Number(row.micros ?? 0));
-    }
+      .prepare(`SELECT created - created % 86400000 AS day, SUM(micros) AS total
+        FROM usage_limits WHERE created>=? AND created<? AND micros IS NOT NULL GROUP BY day`)
+      .all(today - 6 * 86400000, today + 86400000);
+    for (const row of trend) buckets.set(Number(row.day), Number(row.total));
   }
   const daily: { date: string; used_usd: number }[] = [];
   for (let i = 6; i >= 0; i--) {
@@ -90,7 +94,7 @@ export function usageReport(b: Config['budget'], store?: TaskStore, now = Date.n
       used_usd: (buckets.get(key) ?? 0) / unit,
     });
   }
-  return { ...summary, profiles, daily };
+  return { ...summary, daily };
 }
 export function quoteRequest(config: string, cfg: Config, t: Target, count: number, duration: unknown) {
   const estimate = { estimated_usd: t.op.cost_usd ?? null, price_source: priceSource(t) };

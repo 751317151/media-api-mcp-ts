@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ACTIVITY_PAGE_SIZE } from '../src/core/limits.js';
 import { Activity } from './activity.js';
 import { initialPage, legacyStudio, localRetryDelays, request } from './api.js';
 import { locale, setLocale, subscribe, tr } from './i18n.js';
@@ -21,7 +22,7 @@ import { Library } from './library.js';
 import { Overview } from './overview.js';
 import { SubmissionPanel, useSubmission } from './submission.js';
 import { cycleTheme, initTheme, subscribe as subscribeTheme, themeSnapshot } from './theme.js';
-import { rootName, type Save, type State } from './ui.js';
+import { type ActivityQuery, rootName, type Save, type State } from './ui.js';
 import './styles.css';
 import './profiles.css';
 import './models.css';
@@ -76,6 +77,12 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [activityTick, setActivityTick] = useState(0);
+  const [activityQuery, setActivityQuery] = useState<ActivityQuery>({
+    status: 'all',
+    offset: 0,
+    history_offset: 0,
+  });
+  const [activityBusy, setActivityBusy] = useState(false);
   const [testAction, setTestAction] = useState(legacyStudio ? 'image_to_image' : '');
   const [references, setReferences] = useState<Reference[]>([]);
   const [configSeen, setConfigSeen] = useState(page === 'config' || page === 'studio');
@@ -103,13 +110,11 @@ function App() {
   }, [page]);
   // Refresh shared counters, receipt progress and active submissions while on the activity page.
   useEffect(() => {
-    if (busy) return;
+    if (busy || activityBusy) return;
     const failures = failureCount;
     const active = !!data?.active_requests.length;
-    const pending =
-      page === 'activity' &&
-      !!data?.tasks.some((task) => task.status === 'pending' || task.status === 'in_use');
-    if (data ? page !== 'activity' || (!active && !pending) : !failures) return;
+    const pending = !!data?.task_page.pollable;
+    if (data ? page !== 'activity' || (!active && !pending && !failures) : !failures) return;
     const refreshState = () => {
       if (document.hidden) return;
       // 首次读取失败时还没有任何状态，需要重新读取完整状态；已有状态时只刷新轻量活动信息。
@@ -130,14 +135,14 @@ function App() {
       document.removeEventListener('visibilitychange', update);
       window.removeEventListener('online', update);
     };
-  }, [page, data, busy, failureCount, clearFailures]);
+  }, [page, data, busy, activityBusy, failureCount, clearFailures]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh rereads the workspace on demand.
   useEffect(() => {
     const abort = new AbortController();
     const readId = ++latestRead.current;
     setBusy(true);
     setError('');
-    void request('/api/state', { signal: abort.signal })
+    void request('/api/state?paged=1', { signal: abort.signal })
       .then((r) => r.json())
       .then((next) => {
         if (!abort.signal.aborted && latestRead.current === readId) {
@@ -156,49 +161,79 @@ function App() {
       });
     return () => abort.abort();
   }, [refresh]);
-  // 自动刷新只请求轻量活动状态，避免重复解析配置、发现模型和读取完整配置。
+  // 切换页面或筛选时取消旧请求。修订号改变时一起替换配置和预算，保留编辑器内的草稿。
+  const activityRevision = page === 'activity' && !busy ? data?.revision : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 定时器和取消操作都可触发读取。
   useEffect(() => {
-    if (!activityTick) return;
+    if (!activityRevision) {
+      setActivityBusy(false);
+      return;
+    }
     const abort = new AbortController();
+    const { signal } = abort;
     const readId = latestRead.current;
-    void request('/api/activity', { signal: abort.signal })
-      .then((r) => r.json())
-      .then((next: Partial<State>) => {
-        if (abort.signal.aborted || latestRead.current !== readId) return;
-        clearFailures();
-        setError('');
-        setData((current) =>
-          current
-            ? {
-                ...current,
-                active_requests: next.active_requests ?? current.active_requests,
-                receipts: next.receipts ?? current.receipts,
-                tasks: next.tasks ?? current.tasks,
-                usage: next.usage,
-                history: next.history ?? current.history,
-              }
-            : current,
-        );
-      })
+    const { status, offset, history_offset } = activityQuery;
+    const params = new URLSearchParams({
+      status,
+      offset: String(offset),
+      history_offset: String(history_offset),
+    });
+    const obsolete = () => signal.aborted || latestRead.current !== readId;
+    setActivityBusy(true);
+    async function loadActivity() {
+      const response = await request(`/api/activity?${params}`, { signal });
+      const update = (await response.json()) as Pick<
+        State,
+        'revision' | 'task_page' | 'tasks' | 'history' | 'usage' | 'active_requests'
+      >;
+      if (obsolete()) return;
+      const workspace: State | undefined =
+        update.revision !== activityRevision
+          ? await (await request(`/api/state?paged=1&${params}`, { signal })).json()
+          : undefined;
+      if (obsolete()) return;
+      const next = workspace ?? update;
+      // 末页任务完成或记录到期后退回最后一个仍有内容的页面。
+      const lastOffset = (total: number) =>
+        Math.max(0, Math.ceil(total / ACTIVITY_PAGE_SIZE) - 1) * ACTIVITY_PAGE_SIZE;
+      const taskOffset = Math.min(offset, lastOffset(next.task_page.total));
+      const historyOffset = Math.min(history_offset, lastOffset(next.history.total));
+      if (taskOffset !== offset || historyOffset !== history_offset)
+        setActivityQuery({ status, offset: taskOffset, history_offset: historyOffset });
+      clearFailures();
+      setError('');
+      setData(
+        (current) => workspace ?? (current ? { ...current, ...update, usage: update.usage } : current),
+      );
+    }
+    void loadActivity()
       .catch((e) => {
-        if (abort.signal.aborted || latestRead.current !== readId) return;
+        if (obsolete()) return;
         recordFailure();
         setError((e as Error).message);
+      })
+      .finally(() => {
+        if (!signal.aborted) setActivityBusy(false);
       });
     return () => abort.abort();
-  }, [activityTick, clearFailures, recordFailure]);
+  }, [activityRevision, activityQuery, activityTick, clearFailures, recordFailure]);
+  async function applyConfigResponse(response: Response) {
+    const next: State = await response.json();
+    latestRead.current++;
+    clearFailures();
+    setError('');
+    setData(next);
+    // 配置接口只返回默认第一页。即使修订号没变，也要按当前筛选和页码重新读取活动。
+    setActivityTick((n) => n + 1);
+    return next;
+  }
   const save: Save = async (json, revision, credential, remove) => {
     const r = await request('/api/config', {
       method: remove ? 'DELETE' : 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(remove ? { profile: remove, revision } : { config: json, revision, credential }),
     });
-    const next = await r.json();
-    latestRead.current++;
-    clearFailures();
-    setError('');
-    setData(next);
-    return next as State;
+    return applyConfigResponse(r);
   };
   const restore = async (revision: string) => {
     const r = await request('/api/config/restore', {
@@ -206,26 +241,18 @@ function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ revision }),
     });
-    const next = await r.json();
-    latestRead.current++;
-    clearFailures();
-    setError('');
-    setData(next);
-    return next as State;
+    return applyConfigResponse(r);
   };
   // 执行 WebDAV 上传或拉取，并用返回的最新状态刷新整个控制台。
   const webdavAction = async (action: 'push' | 'pull', revision: string, force = false) => {
     const r = await request('/api/webdav', {
       method: 'POST',
+      // 一次上传可能包含两次 HEAD（各自可回退 GET）和一次 PUT。
+      timeoutMs: 85_000,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, revision, force }),
     });
-    const next = await r.json();
-    latestRead.current++;
-    clearFailures();
-    setError('');
-    setData(next);
-    return next as State;
+    return applyConfigResponse(r);
   };
   return (
     <div className="shell">
@@ -348,7 +375,13 @@ function App() {
           page === 'overview' ? (
             <Overview data={data} onConfig={() => setPage('config')} />
           ) : page === 'config' || page === 'studio' ? null : page === 'activity' ? (
-            <Activity data={data} onRefresh={() => setActivityTick((x) => x + 1)} />
+            <Activity
+              key={refresh}
+              data={data}
+              query={activityQuery}
+              onQuery={setActivityQuery}
+              onRefresh={() => setActivityTick((x) => x + 1)}
+            />
           ) : (
             <Library
               key={refresh}

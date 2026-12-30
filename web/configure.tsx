@@ -1,5 +1,5 @@
 import { CloudDownload, CloudUpload, CodeXml, FlaskConical, Layers3, Settings2, Undo2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { request } from './api.js';
 import { ConfirmDialog, type ConfirmRequest } from './confirm.js';
 import { tr } from './i18n.js';
@@ -38,12 +38,20 @@ export function Configure({
   const [webdavState, setWebdavState] = useState<WebDavStatus>();
   const [webdavTick, setWebdavTick] = useState(0);
   const [webdavBusy, setWebdavBusy] = useState(false);
+  const [webdavNotice, setWebdavNotice] = useState<{ text: string; error?: boolean }>();
+  const lastSync = useRef<WebDavStatus | undefined>(undefined);
   const [visualKey, setVisualKey] = useState(0);
   // 读取 WebDAV 状态（未配置时服务端直接返回 configured:false，不会发起网络请求）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 配置修订号或手动刷新时重新读取远端状态。
   useEffect(() => {
+    if (webdavBusy) return;
+    if (data.webdav && data.webdav !== lastSync.current) {
+      lastSync.current = data.webdav;
+      setWebdavState(data.webdav);
+      return;
+    }
     const abort = new AbortController();
-    void request('/api/webdav', { signal: abort.signal })
+    void request('/api/webdav', { signal: abort.signal, timeoutMs: 35_000 })
       .then((r) => r.json())
       .then((status: WebDavStatus) => {
         if (!abort.signal.aborted) setWebdavState(status);
@@ -52,7 +60,7 @@ export function Configure({
         if (!abort.signal.aborted) setWebdavState({ configured: false, error: (e as Error).message });
       });
     return () => abort.abort();
-  }, [data.revision, webdavTick]);
+  }, [data.revision, data.webdav, webdavTick, webdavBusy]);
   useEffect(() => {
     const abort = new AbortController();
     void request('/api/presets', { signal: abort.signal })
@@ -217,29 +225,32 @@ export function Configure({
       setSaving(false);
     }
   }
-  // 上传或拉取 WebDAV 配置；成功后同步编辑器、表单和同步状态。
+  // 上传只读取保存过的文件。包括上传期间的编辑，只有确认拉取才放弃草稿。
   async function runWebdav(action: 'push' | 'pull', force = false) {
     setWebdavBusy(true);
+    if (action === 'pull') setSaving(true);
+    setWebdavNotice(undefined);
     setError('');
     setMessage('');
     try {
       const next = await webdav(action, rev, force);
-      setText(JSON.stringify(next.config, null, 2));
-      setBaseline(JSON.stringify(next.config, null, 2));
-      setRev(next.revision);
       if (action === 'pull') {
+        setText(JSON.stringify(next.config, null, 2));
+        setBaseline(JSON.stringify(next.config, null, 2));
+        setRev(next.revision);
         setFormDirty(false);
         setVisualKey((n) => n + 1);
       }
-      if (next.webdav) setWebdavState(next.webdav);
-      setMessage(action === 'push' ? tr('已上传配置到 WebDAV。') : tr('已从 WebDAV 拉取配置。'));
+      setWebdavNotice({
+        text: action === 'push' ? tr('已上传配置到 WebDAV。') : tr('已从 WebDAV 拉取配置。'),
+      });
     } catch (e) {
       const failure = e as Error & { code?: string };
       if (action === 'push' && failure.code === 'webdav_conflict') {
         setWebdavState((current) => (current ? { ...current, synced: false } : current));
         setConfirm({
           title: tr('远端配置已变化'),
-          message: tr('WebDAV 上的配置已被其他设备修改。强制上传会覆盖远端版本，是否继续？'),
+          message: tr('远端版本无法核实或已被其他设备修改。强制上传会覆盖远端配置，是否继续？'),
           confirmLabel: tr('强制上传'),
           danger: true,
           onConfirm: () => {
@@ -247,11 +258,11 @@ export function Configure({
           },
         });
       } else {
-        setError(failure.message);
-        setWebdavTick((n) => n + 1);
+        setWebdavNotice({ text: failure.message, error: true });
       }
     } finally {
       setWebdavBusy(false);
+      if (action === 'pull') setSaving(false);
     }
   }
   function confirmWebdav(action: 'push' | 'pull') {
@@ -578,9 +589,22 @@ export function Configure({
               </div>
             )}
           </div>
+          {webdavNotice && (
+            <p
+              className={webdavNotice.error ? 'notice error' : 'notice'}
+              role={webdavNotice.error ? 'alert' : 'status'}
+            >
+              {webdavNotice.text}
+            </p>
+          )}
+          {webdavState?.error && webdavState.error !== webdavNotice?.text && (
+            <p className="notice error" role="alert">
+              {webdavState.error}
+            </p>
+          )}
           {!webdavState ? (
             <p className="field-help">{tr('正在读取 WebDAV 状态…')}</p>
-          ) : !webdavState.configured ? (
+          ) : !webdavState.configured && !webdavState.error ? (
             <p className="field-help">
               {tr(
                 '未配置 WebDAV。设置环境变量 MEDIA_API_WEBDAV_URL（以及可选的 MEDIA_API_WEBDAV_USER、MEDIA_API_WEBDAV_PASSWORD、MEDIA_API_WEBDAV_PATH）并重启控制台后，可在此上传或拉取配置，也可使用命令行 webdav 子命令。',
@@ -588,14 +612,12 @@ export function Configure({
             </p>
           ) : (
             <div className="webdav-info">
-              <p>
-                <code>{`${webdavState.url ?? ''}/${webdavState.path ?? ''}`}</code>
-              </p>
-              {webdavState.error ? (
-                <p className="notice error" role="alert">
-                  {webdavState.error}
+              {webdavState.configured && (
+                <p>
+                  <code>{`${webdavState.url ?? ''}/${webdavState.path ?? ''}`}</code>
                 </p>
-              ) : (
+              )}
+              {!webdavState.error && (
                 <p className="field-help">
                   {webdavState.exists
                     ? webdavState.synced
@@ -609,7 +631,10 @@ export function Configure({
                 type="button"
                 className="secondary"
                 disabled={webdavBusy || saving}
-                onClick={() => setWebdavTick((n) => n + 1)}
+                onClick={() => {
+                  setWebdavNotice(undefined);
+                  setWebdavTick((n) => n + 1);
+                }}
               >
                 {tr('刷新 WebDAV 状态')}
               </button>

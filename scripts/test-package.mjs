@@ -41,8 +41,10 @@ try {
     'dist/tasks/provenance.js',
     'dist/tasks/submissions.js',
     'dist/media/identity.js',
+    'dist/media/gallery.js',
     'dist/tasks/workflow.js',
     'dist/console-image.js',
+    'dist/console-preview.js',
     'dist/core/capabilities.js',
     'dist/core/json-worker.js',
     'dist/web/index.html',
@@ -137,6 +139,14 @@ try {
   const r = await fetch(`${origin}/api/presets`, { headers: { Authorization: `Bearer ${hash.slice(1)}` } });
   assert.ok(r.ok);
   assert.deepEqual((await r.json()).profiles, cfg.profiles);
+  const headers = { Authorization: `Bearer ${hash.slice(1)}` };
+  const state = await (await fetch(`${origin}/api/state?paged=1`, { headers })).json();
+  const activity = await (await fetch(`${origin}/api/activity`, { headers })).json();
+  assert.match(state.revision, /^[a-f0-9]{64}$/);
+  assert.equal(activity.revision, state.revision);
+  assert.equal(activity.task_page.all_total, 0);
+  const gallery = await (await fetch(`${origin}/api/files`, { headers })).json();
+  assert.deepEqual(gallery.items, []);
 } finally {
   if (local && local.exitCode === null && !local.signalCode) {
     const stopped = once(local, 'exit');

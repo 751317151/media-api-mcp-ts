@@ -44,6 +44,10 @@ export async function davServer(
     auth?: string;
     headStatus?: number;
     getStatus?: number;
+    headAfterPut?: number;
+    getBytes?: Buffer;
+    chunked?: boolean;
+    noEtag?: boolean;
     redirect?: boolean;
   } = {},
 ) {
@@ -76,8 +80,11 @@ export async function davServer(
       return;
     }
     if (req.method === 'HEAD') {
-      if (options.headStatus) {
-        res.writeHead(options.headStatus);
+      const headStatus = state.puts.length
+        ? (options.headAfterPut ?? options.headStatus)
+        : options.headStatus;
+      if (headStatus) {
+        res.writeHead(headStatus);
         res.end();
         return;
       }
@@ -87,13 +94,17 @@ export async function davServer(
         return;
       }
       res.writeHead(200, {
-        etag: state.etag ?? '',
+        ...(options.noEtag ? {} : { etag: state.etag ?? '' }),
         'content-length': String(Buffer.byteLength(state.text)),
       });
       res.end();
       return;
     }
     if (req.method === 'GET') {
+      if (options.getBytes) {
+        res.end(options.getBytes);
+        return;
+      }
       if (options.getStatus) {
         res.writeHead(options.getStatus);
         res.end();
@@ -105,9 +116,10 @@ export async function davServer(
         return;
       }
       res.writeHead(200, {
-        etag: state.etag ?? '',
-        'content-length': String(Buffer.byteLength(state.text)),
+        ...(options.noEtag ? {} : { etag: state.etag ?? '' }),
+        ...(options.chunked ? {} : { 'content-length': String(Buffer.byteLength(state.text)) }),
       });
+      if (options.chunked) res.write('');
       res.end(state.text);
       return;
     }
@@ -119,7 +131,7 @@ export async function davServer(
         res.end();
         return;
       }
-      if (ifMatch && ifMatch !== state.etag) {
+      if (ifMatch && (ifMatch === '*' ? state.text === null : ifMatch !== state.etag)) {
         res.writeHead(412);
         res.end();
         return;
@@ -128,7 +140,7 @@ export async function davServer(
       state.text = body;
       state.etag = `"v${state.version}"`;
       state.puts.push({ ifMatch, ifNoneMatch, body });
-      res.writeHead(201, { etag: state.etag });
+      res.writeHead(201, options.noEtag ? {} : { etag: state.etag });
       res.end();
       return;
     }

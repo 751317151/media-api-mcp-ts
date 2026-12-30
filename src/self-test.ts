@@ -61,6 +61,8 @@ export async function selfTest() {
   });
   const clients: Client[] = [];
   let roots = [a];
+  let rootsUnavailable = false;
+  let failedLookups = 0;
   const taskKey = randomBytes(32).toString('base64');
   async function connect() {
     const source = import.meta.url.endsWith('.ts');
@@ -78,9 +80,13 @@ export async function selfTest() {
       { capabilities: { roots: {} } },
     );
     clients.push(client);
-    client.setRequestHandler(ListRootsRequestSchema, () => ({
-      roots: roots.map((p) => ({ uri: pathToFileURL(p).href })),
-    }));
+    client.setRequestHandler(ListRootsRequestSchema, () => {
+      if (rootsUnavailable) {
+        failedLookups++;
+        throw new Error('Offline roots test');
+      }
+      return { roots: roots.map((p) => ({ uri: pathToFileURL(p).href })) };
+    });
     await client.connect(transport);
     return client;
   }
@@ -115,11 +121,19 @@ export async function selfTest() {
       );
     }
     roots = [a, b];
+    rootsUnavailable = true;
+    const models = await first.callTool({ name: 'media_list_models', arguments: {} });
     const usage = await first.callTool({ name: 'media_usage', arguments: {} });
     requireThat(
-      !usage.isError && (usage.structuredContent as Record<string, unknown>)?.daily_remaining_usd === null,
-      'Usage lookup failed.',
+      !models.isError &&
+        !usage.isError &&
+        !failedLookups &&
+        (usage.structuredContent as Record<string, unknown>)?.daily_remaining_usd === null,
+      'Usage or model discovery unexpectedly required MCP roots.',
     );
+    const noWorkspace = await first.callTool({ name: 'media_status', arguments: {} });
+    requireThat(noWorkspace.isError && Number(failedLookups) === 1, 'Project tool skipped MCP roots.');
+    rootsUnavailable = false;
     for (const args of [{}, { project_dir: base }]) {
       const invalid = await first.callTool({
         name: 'media_generate_image',

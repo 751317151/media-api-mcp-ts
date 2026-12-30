@@ -14,6 +14,7 @@ import sharp from 'sharp';
 import { build } from 'vite';
 import { consoleServer } from '../dist/console.js';
 import { TaskStore } from '../dist/tasks/store.js';
+import { checkPlayback } from './test-preview.mjs';
 import { confirmHelpers, createDavMock, findBrowser } from './ui-support.mjs';
 
 const executablePath = findBrowser();
@@ -31,6 +32,19 @@ let catalogMode = 'normal';
 const pendingModels = Promise.withResolvers();
 const slowUpload = Promise.withResolvers();
 const finishUpload = Promise.withResolvers();
+async function waitForMock({ promise }, event) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 12_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 // 本地模拟 WebDAV：供控制台推送/拉取与冲突处理界面测试使用。
 const dav = createDavMock();
 const davState = dav.state;
@@ -374,11 +388,27 @@ try {
   const davTarget = `http://127.0.0.1:${dav.server.address().port}/ui-config.json`;
   await page.getByText(davTarget, { exact: true }).waitFor();
   await page.getByText('远端还没有配置文件。', { exact: false }).waitFor();
-  await button('上传到 WebDAV').click();
-  await answerConfirm('上传');
-  await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
+  const unsavedJson = JSON.stringify({ ...draft, history_days: 19 });
+  await editor.fill(JSON.stringify({ ...draft, history_days: 18 }));
+  const pendingDav = Promise.withResolvers();
+  const finishDav = Promise.withResolvers();
+  davState.beforePut = async () => {
+    pendingDav.resolve();
+    await finishDav.promise;
+  };
+  try {
+    await button('上传到 WebDAV').click();
+    await answerConfirm('上传');
+    await waitForMock(pendingDav, 'WebDAV upload');
+    await editor.fill(unsavedJson);
+  } finally {
+    finishDav.resolve();
+    delete davState.beforePut;
+  }
+  await page.locator('.webdav-panel').getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), draft);
   await page.getByText('已与远端同步。', { exact: false }).waitFor();
+  assert.equal(await editor.inputValue(), unsavedJson);
   const remoteConfig = { ...example, history_days: 31 };
   davState.text = JSON.stringify(remoteConfig);
   davState.etag = '"ui-remote"';
@@ -389,6 +419,7 @@ try {
   await answerConfirm('强制上传');
   await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), draft);
+  assert.equal(await editor.inputValue(), unsavedJson);
   davState.text = JSON.stringify(remoteConfig);
   davState.etag = '"ui-remote-2"';
   await button('从 WebDAV 拉取').click();
@@ -486,7 +517,7 @@ try {
   await button('获取模型').click();
   await button('获取中…').waitFor();
   assert.ok(await button('获取中…').isDisabled());
-  const delayed = await pendingModels.promise;
+  const delayed = await waitForMock(pendingModels, 'model lookup');
   await field('API Key').fill('changed-key');
   await button('获取模型').waitFor();
   delayed.end('{"data":[{"id":"old-list"}]}');
@@ -762,7 +793,7 @@ try {
   await button('确认发送测试').click();
   const running = page.getByRole('region', { name: '最近一次测试' });
   await running.getByText('等待服务商', { exact: true }).waitFor();
-  await slowUpload.promise;
+  await waitForMock(slowUpload, 'slow upload');
   const confirmedCount = calls.length;
   const requestId = await running.locator('code').first().innerText();
   assert.match(requestId, /^[a-f0-9-]{36}$/);
@@ -780,7 +811,7 @@ try {
     return route.continue();
   };
   await page.route('**/api/submission', retryStatus);
-  await page.route('**/api/state', (route) => route.abort('failed'), { times: 1 });
+  await page.route('**/api/state*', (route) => route.abort('failed'), { times: 1 });
   await page.goto(`${mock.url}/test`);
   await running.getByText('等待服务商', { exact: true }).waitFor({ timeout: 12000 });
   await page.unroute('**/api/submission', retryStatus);
@@ -797,7 +828,7 @@ try {
   assert.equal(await running.locator('code').first().innerText(), requestId);
   assert.ok(!page.url().includes(requestId));
   // A failed activity refresh must not leave receipts and history stale after the panel recovers.
-  await page.route('**/api/activity', (route) => route.abort('failed'), { times: 1 });
+  await page.route('**/api/activity*', (route) => route.abort('failed'), { times: 1 });
   finishUpload.resolve();
   await running.getByText('已保存', { exact: true }).waitFor();
   assert.match(await running.innerText(), /\.png/);
@@ -806,6 +837,15 @@ try {
   await capture('saved-after-refresh');
   const savedName = (await running.innerText()).match(/\d{14}-[a-f0-9-]+\.png/)?.[0];
   assert.ok(savedName);
+  // 慢请求返回前，上一笔文生图记录仍排在第一行。等本次图生图写入后再展开。
+  const latestResults = page
+    .locator('table tbody tr')
+    .first()
+    .filter({ hasText: '图生图' })
+    .locator('summary');
+  await latestResults.waitFor({ timeout: 12000 });
+  assert.equal(await page.locator('table .asset-source').count(), 0);
+  await latestResults.click();
   await page.locator('table .asset-source').filter({ hasText: savedName }).first().waitFor({
     state: 'attached',
     timeout: 10000,
@@ -823,9 +863,80 @@ try {
   await button('项目素材').click();
   await page.getByText(savedName, { exact: true }).waitFor();
   assert.equal(await page.locator('.asset-row').count(), 120);
+  const selectAll = page.getByLabel('全选', { exact: true });
+  const filters = page.locator('.library-filters');
+  const searchAssets = filters.getByPlaceholder('按文件名筛选');
+  const loadedAssets = () => page.locator('.library-list[aria-busy="false"]').waitFor();
+  // 旧的第二页晚于新筛选到达，不能恢复旧的总数或带入隐藏的选择。
+  const delayedPage = Promise.withResolvers();
+  const releasePage = Promise.withResolvers();
+  const pageDone = Promise.withResolvers();
+  await page.route(
+    '**/api/files?*offset=120*',
+    async (route) => {
+      delayedPage.resolve();
+      await releasePage.promise;
+      try {
+        await route.fulfill({
+          json: { items: [], total: 130, all_total: 130, next_offset: 130, tags: [] },
+        });
+      } finally {
+        pageDone.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  try {
+    await selectAll.check();
+    await button('加载更多').click();
+    await waitForMock(delayedPage, 'second gallery page');
+    await searchAssets.fill(savedName);
+    await page.getByText('已选择 0 项', { exact: true }).waitFor();
+    await loadedAssets();
+  } finally {
+    releasePage.resolve();
+  }
+  await waitForMock(pageDone, 'delayed gallery response');
+  assert.equal(await page.locator('.asset-row').count(), 1);
+  assert.equal(await page.locator('.library-more').count(), 0);
+  // 新查询失败时不能展示上次的素材。重试保留筛选条件并重新读取第一页。
+  await page.route(
+    '**/api/files?*query=aabbccdd*',
+    (route) => route.fulfill({ status: 503, json: { error: '模拟素材查询失败' } }),
+    { times: 1 },
+  );
+  await selectAll.check();
+  await searchAssets.fill('aabbccdd');
+  const failedSearch = page.getByRole('alert').filter({ hasText: '模拟素材查询失败' });
+  await failedSearch.waitFor();
+  assert.equal(await page.locator('.asset-row').count(), 0);
+  assert.equal(await page.locator('.library-more').count(), 0);
+  assert.equal(await button('清除所选标签').isDisabled(), true);
+  await failedSearch.getByRole('button', { name: '刷新' }).click();
+  await failedSearch.waitFor({ state: 'hidden' });
+  await loadedAssets();
+  assert.equal(await page.locator('.asset-row').filter({ hasText: 'aabbccdd' }).count(), 120);
+  await searchAssets.fill('');
+  await loadedAssets();
+  await selectAll.check();
+  assert.equal(await page.locator('.asset-select:checked').count(), 120);
+  await page.route(
+    '**/api/files?*offset=120*',
+    (route) => route.fulfill({ status: 503, json: { error: '模拟加载更多失败' } }),
+    { times: 1 },
+  );
   await button('加载更多').click();
+  const failedPage = page.getByRole('alert').filter({ hasText: '模拟加载更多失败' });
+  await failedPage.waitFor();
+  assert.equal(await page.locator('.asset-select:checked').count(), 120);
+  await failedPage.getByRole('button', { name: '刷新' }).click();
   await page.waitForFunction(() => !document.querySelector('.library-more'));
+  assert.equal(await page.locator('.asset-select:checked').count(), 120);
   assert.ok((await page.locator('.asset-row').count()) > 120);
+  assert.equal(await page.locator('.asset-select').last().isDisabled(), true);
+  await page.getByText('每次最多选择 120 项。', { exact: true }).waitFor();
+  await button('取消选择').click();
+  assert.equal(await page.locator('.asset-select').last().isEnabled(), true);
   await page.getByText(savedName, { exact: true }).click();
   const sourcePanel = page.getByRole('region', { name: '生成来源' });
   await sourcePanel.getByText('外部上传').waitFor();
@@ -839,11 +950,12 @@ try {
   await button('关闭预览').click();
   await page.getByText('界面标签 · 选片', { exact: true }).waitFor();
   // 素材库筛选与排序：按标签、类型、文件名过滤，支持排序与空结果提示。
-  const filters = page.locator('.library-filters');
   await filters.getByLabel('素材标签', { exact: true }).selectOption('选片');
+  await loadedAssets();
   assert.equal(await page.locator('.asset-row').count(), 2);
   await page.locator('.asset-row').filter({ hasText: savedName }).waitFor();
   await filters.getByLabel('素材标签', { exact: true }).selectOption('');
+  await loadedAssets();
   assert.ok((await page.locator('.asset-row').count()) > 1);
   await filters.getByLabel('素材类型', { exact: true }).selectOption('audio');
   await page.getByText('没有符合筛选条件的素材。', { exact: true }).waitFor();
@@ -852,6 +964,7 @@ try {
   await page.getByText('没有符合筛选条件的素材。', { exact: true }).waitFor();
   await filters.getByPlaceholder('按文件名筛选').fill('');
   await filters.getByLabel('排序方式', { exact: true }).selectOption('name');
+  await loadedAssets();
   const assetNames = await page.locator('.asset-row strong').allInnerTexts();
   assert.deepEqual(assetNames, [...assetNames].sort());
   await filters.getByLabel('排序方式', { exact: true }).selectOption('newest');
@@ -879,6 +992,7 @@ try {
   await button('取消选择').click();
   await page.getByText('已选择 0 项', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1290, height: 900 });
+  await checkPlayback(page, root, await readConfig());
   await button('能力总览').click();
   await page
     .locator('tbody tr')
@@ -909,6 +1023,8 @@ try {
   const store = new TaskStore(config);
   let workflowCode;
   try {
+    for (let i = 0; i < 11; i++)
+      store.record(root, { profile: `history-${i}`, action: 'image', count: 1, status: 'completed' }, 30);
     for (let i = 0; i < 11; i++) {
       const job = await store.begin(
         root,
@@ -974,19 +1090,34 @@ try {
   await page.getByRole('heading', { name: '共享预算' }).waitFor();
   const receipts = page.getByRole('list', { name: '待恢复任务' });
   const taskRows = receipts.getByRole('listitem');
+  const taskPage = page.locator('section').filter({ has: field('筛选任务') });
+  const historyPage = page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: '最近的提交' }) });
+  const taskLoaded = () => page.locator('.task-list[aria-busy="false"]').waitFor();
   await receipts.waitFor();
   assert.equal(await taskRows.count(), 10);
-  await button('下一页').click();
+  await taskPage.getByRole('button', { name: '下一页' }).click();
+  await taskLoaded();
   assert.equal(await taskRows.count(), 1);
   assert.ok((await receipts.innerText()).includes(workflowCode));
   assert.match(await receipts.innerText(), /media_run_workflow/);
-  await button('上一页').click();
+  await historyPage.getByText('history-10', { exact: true }).waitFor();
+  await historyPage.getByRole('button', { name: '下一页' }).click();
+  await historyPage.getByText('history-0', { exact: true }).waitFor();
+  assert.equal(await taskRows.count(), 1);
+  await historyPage.getByRole('button', { name: '上一页' }).click();
+  await historyPage.getByText('history-10', { exact: true }).waitFor();
+  await taskPage.getByRole('button', { name: '上一页' }).click();
+  await taskLoaded();
   await field('筛选任务').selectOption('in_use');
   await page.getByText('没有符合筛选条件的任务。').waitFor();
   await field('筛选任务').selectOption('download');
+  await taskLoaded();
   assert.equal(await taskRows.count(), 1);
   assert.match(await receipts.innerText(), /media_get_task/);
   await field('筛选任务').selectOption('workflow');
+  await taskLoaded();
   assert.equal(await taskRows.count(), 1);
   assert.match(await receipts.innerText(), /recover_only/);
   assert.match(await receipts.innerText(), /到期/);
@@ -995,10 +1126,12 @@ try {
   await page.setViewportSize({ width: 320, height: 720 });
   await capture('workflow-mobile');
   await field('筛选任务').selectOption('pending');
+  await taskLoaded();
   assert.equal(await taskRows.count(), 10);
   assert.match(await receipts.innerText(), /已生成，待取件/);
   assert.doesNotMatch(await receipts.innerText(), /65%/);
   await field('筛选任务').selectOption('all');
+  await taskLoaded();
   // 取消任务按钮：二次确认、返回以及请求体校验（接口由路由桩返回，不触发真实请求）。
   let cancelledTask;
   await page.route('**/api/cancel', async (route) => {
@@ -1061,6 +1194,37 @@ try {
   assert.equal(updatedDraft.profiles.mengma.images.generate.path, 'custom');
   assert.deepEqual(updatedDraft.profiles.mengma.auth, { type: 'none' });
   assert.deepEqual(await readConfig(), overrides);
+  // 上传期间切换到任务页。上传响应的默认第一页不能覆盖用户刚选中的筛选条件。
+  const uploadStarted = Promise.withResolvers();
+  const uploadDone = Promise.withResolvers();
+  davState.beforePut = async () => {
+    uploadStarted.resolve();
+    await uploadDone.promise;
+  };
+  try {
+    await button('上传到 WebDAV').click();
+    await answerConfirm('上传');
+    await waitForMock(uploadStarted, 'background WebDAV upload');
+    await button('任务与用量').click();
+    await field('筛选任务').selectOption('download');
+    await taskLoaded();
+  } finally {
+    uploadDone.resolve();
+    delete davState.beforePut;
+  }
+  await page.locator('.webdav-panel').getByText('已上传配置到 WebDAV。').waitFor({ state: 'attached' });
+  await receipts.waitFor({ timeout: 2500 });
+  assert.equal(await taskRows.count(), 1);
+  assert.equal(await field('筛选任务').inputValue(), 'download');
+  // 其他进程更改预算后，从轻量轮询发现修订号变化，刷新余额和上限，但保留 JSON 草稿。
+  const externalBudget = { ...overrides, budget: { ...overrides.budget, daily_usd: 9.5 } };
+  await writeFile(config, JSON.stringify(externalBudget));
+  await page.locator('.summary-strip strong').filter({ hasText: '/ $9.50' }).waitFor({ timeout: 12000 });
+  assert.equal(await field('筛选任务').inputValue(), 'download');
+  await button('接口配置').click();
+  await page.getByText('磁盘配置已变化，草稿已保留。', { exact: false }).waitFor();
+  assert.deepEqual(JSON.parse(await field('接口配置 JSON').inputValue()), updatedDraft);
+  assert.ok(await button('校验并保存').isDisabled());
   assert.equal(calls.length, before);
   // 界面语言切换：英文文案生效、写入本地存储并在刷新后保持，且可切回中文。
   await button('切换界面语言').click();

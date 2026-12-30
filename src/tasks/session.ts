@@ -18,7 +18,7 @@ import type { Saved, Trace } from '../core/trace.js';
 import { type Context, outputFolder, workspace } from '../core/workspace.js';
 import { controlsFor, endpoint, type FileInput } from '../providers/adapter.js';
 import type { Arguments } from '../tools.js';
-import { balances, priceSource } from './limits.js';
+import { budgetSummary, priceSource } from './limits.js';
 import { type Claim, type Receipt, readStore, TaskStore, taskPath } from './store.js';
 import { finishRun, recordOutput, startRun, submissionStatus, updateStage } from './submissions.js';
 
@@ -132,7 +132,7 @@ export async function status(cfg: Config, config: string, args: Arguments, ctx: 
   }
   const info: Record<string, unknown> = { version: VERSION, default: cfg.default, profiles };
   if (cfg.budget)
-    info.budget = { ...cfg.budget, ...readStore(config, (store) => balances(cfg.budget, store)) };
+    info.budget = { ...cfg.budget, ...readStore(config, (store) => budgetSummary(cfg.budget, store)) };
   try {
     const root = await workspace(args.project_dir, ctx);
     const output = await outputFolder(root, cfg.output, false);

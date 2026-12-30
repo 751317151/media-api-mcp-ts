@@ -41,6 +41,7 @@ const en: Record<string, string> = {
   '请核对接口和模型。': 'Check the profile and model.',
   '请求 ID 无效。': 'Invalid request ID.',
   '任务 ID 无效。': 'Invalid task ID.',
+  '任务筛选参数无效。': 'Invalid task filter parameters.',
   '取消任务失败。': 'Could not cancel the task.',
   '标签格式无效。': 'Invalid tags.',
   '保存标签失败。': 'Could not save tags.',
@@ -58,6 +59,8 @@ const en: Record<string, string> = {
   'WebDAV 上的配置已被其他设备修改，请先拉取核对。':
     'The configuration on WebDAV was changed by another device. Pull and review it first.',
   'WebDAV 上还没有配置文件。': 'No configuration file exists on WebDAV yet.',
+  '无法核实 WebDAV 上已有的配置版本，请先拉取核对或确认强制上传。':
+    'The existing WebDAV version cannot be verified. Pull and review it or explicitly confirm a forced upload.',
   '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。':
     'WebDAV is not configured. Set MEDIA_API_WEBDAV_URL and related environment variables, then restart the console.',
   '没有可上传的本地配置。': 'No local configuration to upload.',

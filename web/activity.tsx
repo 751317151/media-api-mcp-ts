@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ACTIVITY_PAGE_SIZE } from '../src/core/limits.js';
 import { request } from './api.js';
 import { tr } from './i18n.js';
 import { price, source, usd } from './pricing.js';
-import { Empty, Heading, labels, type State, time } from './ui.js';
+import { type ActivityQuery, Empty, Heading, labels, type State, time } from './ui.js';
 
 // 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 const statuses: Record<string, string> = {
@@ -33,23 +34,108 @@ const taskLabels = {
     return tr('待下载');
   },
 };
-const pageSize = 10;
+type ActivityProps = {
+  data: State;
+  query: ActivityQuery;
+  onQuery: (next: ActivityQuery) => void;
+  onRefresh: () => void;
+};
 
-function Receipts({ tasks, onRefresh }: { tasks: State['tasks']; onRefresh?: () => void }) {
-  const [filter, setFilter] = useState('all');
-  const [page, setPage] = useState(1);
+function PageButtons({
+  offset,
+  total,
+  change,
+}: {
+  offset: number;
+  total: number;
+  change: (value: number) => void;
+}) {
+  const pages = Math.ceil(total / ACTIVITY_PAGE_SIZE);
+  if (pages <= 1) return null;
+  const current = Math.floor(offset / ACTIVITY_PAGE_SIZE) + 1;
+  return (
+    <div className="receipt-pages">
+      <button
+        type="button"
+        className="secondary"
+        disabled={current === 1}
+        onClick={() => change(offset - ACTIVITY_PAGE_SIZE)}
+      >
+        {tr('上一页')}
+      </button>
+      <span className="count" aria-live="polite">
+        {current} / {pages}
+      </span>
+      <button
+        type="button"
+        className="secondary"
+        disabled={current >= pages}
+        onClick={() => change(offset + ACTIVITY_PAGE_SIZE)}
+      >
+        {tr('下一页')}
+      </button>
+    </div>
+  );
+}
+
+function Results({ id, saved }: { id: string; saved: number }) {
+  const [open, setOpen] = useState(false);
+  const [assets, setAssets] = useState<{ asset_id: string; relative_path: string }[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    const abort = new AbortController();
+    void request(`/api/history/${id}/assets`, { signal: abort.signal })
+      .then((response) => response.json())
+      .then((result) => {
+        if (!abort.signal.aborted) setAssets(result.assets);
+      })
+      .catch((e) => {
+        if (!abort.signal.aborted) setError((e as Error).message);
+      });
+    return () => abort.abort();
+  }, [open, id]);
+  return (
+    <details
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+        setAssets(undefined);
+        setError('');
+      }}
+    >
+      <summary>{tr('结果文件')}</summary>
+      {open &&
+        (error ? (
+          <p role="alert">{error}</p>
+        ) : !assets ? (
+          <p role="status">{tr('正在核对来源…')}</p>
+        ) : (
+          <>
+            {assets.map((a) => (
+              <p key={a.asset_id} className="asset-source">
+                {a.relative_path}
+                <br />
+                <code>{a.asset_id}</code>
+              </p>
+            ))}
+            {assets.length < saved && <p>{tr('部分文件无法从历史记录确认，请查看项目素材。')}</p>}
+          </>
+        ))}
+    </details>
+  );
+}
+
+function Receipts({ data, query, onQuery, onRefresh }: ActivityProps) {
   const [confirming, setConfirming] = useState('');
   const [cancelling, setCancelling] = useState('');
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
-  const filtered = tasks.filter((task) =>
-    filter === 'workflow'
-      ? task.resume_with === 'media_run_workflow'
-      : filter === 'all' || task.status === filter,
-  );
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const current = Math.min(page, pages);
-  const items = filtered.slice((current - 1) * pageSize, current * pageSize);
+  const { task_page: page, tasks: items } = data;
+  const loading = page.status !== query.status || page.offset !== query.offset;
+  const change = (status: string, offset: number) => {
+    setConfirming('');
+    onQuery({ ...query, status, offset });
+  };
   // 取消前要求二次确认；仅对可取消回执（非下载任务）显示按钮。
   const cancel = async (taskId: string) => {
     setActionError('');
@@ -63,7 +149,7 @@ function Receipts({ tasks, onRefresh }: { tasks: State['tasks']; onRefresh?: () 
       });
       setConfirming('');
       setActionNotice(tr('已发送取消请求，请核对任务状态和服务商账单。'));
-      onRefresh?.();
+      onRefresh();
     } catch (e) {
       setActionError((e as Error).message);
     } finally {
@@ -71,22 +157,19 @@ function Receipts({ tasks, onRefresh }: { tasks: State['tasks']; onRefresh?: () 
     }
   };
   return (
-    <section className="section">
+    <section className="section task-list" aria-busy={loading}>
       <div className="section-head receipt-head">
         <h2>
           {tr('恢复码')}{' '}
           <span className="count" aria-live="polite">
-            {tr('{} 项', filtered.length)}
+            {loading ? tr('加载中…') : tr('{} 项', page.total)}
           </span>
         </h2>
-        {!!tasks.length && (
+        {(page.all_total > 0 || query.status !== 'all') && (
           <select
             aria-label={tr('筛选任务')}
-            value={filter}
-            onChange={(e) => {
-              setFilter(e.target.value);
-              setPage(1);
-            }}
+            value={query.status}
+            onChange={(e) => change(e.target.value, 0)}
           >
             <option value="all">{tr('全部任务')}</option>
             {Object.entries(taskLabels).map(([value, label]) => (
@@ -108,7 +191,9 @@ function Receipts({ tasks, onRefresh }: { tasks: State['tasks']; onRefresh?: () 
           {actionError}
         </p>
       )}
-      {items.length ? (
+      {loading ? (
+        <Empty>{tr('加载中…')}</Empty>
+      ) : items.length ? (
         <ul aria-label={tr('待恢复任务')} className="receipts">
           {items.map((task) => (
             <li key={task.task_id}>
@@ -184,36 +269,22 @@ function Receipts({ tasks, onRefresh }: { tasks: State['tasks']; onRefresh?: () 
           ))}
         </ul>
       ) : (
-        <Empty>{tasks.length ? tr('没有符合筛选条件的任务。') : tr('暂无待恢复任务。')}</Empty>
+        <Empty>{page.all_total ? tr('没有符合筛选条件的任务。') : tr('暂无待恢复任务。')}</Empty>
       )}
-      {pages > 1 && (
-        <div className="receipt-pages">
-          <button
-            type="button"
-            className="secondary"
-            disabled={current === 1}
-            onClick={() => setPage(current - 1)}
-          >
-            {tr('上一页')}
-          </button>
-          <span className="count" aria-live="polite">
-            {current} / {pages}
-          </span>
-          <button
-            type="button"
-            className="secondary"
-            disabled={current === pages}
-            onClick={() => setPage(current + 1)}
-          >
-            {tr('下一页')}
-          </button>
-        </div>
+      {!loading && (
+        <PageButtons
+          offset={page.offset}
+          total={page.total}
+          change={(offset) => change(query.status, offset)}
+        />
       )}
     </section>
   );
 }
 
-export function Activity({ data, onRefresh }: { data: State; onRefresh?: () => void }) {
+export function Activity(props: ActivityProps) {
+  const { data, query, onQuery } = props;
+  const historyLoading = query.history_offset !== data.history.offset;
   const budget = data.config?.budget;
   return (
     <>
@@ -223,7 +294,7 @@ export function Activity({ data, onRefresh }: { data: State; onRefresh?: () => v
       <div className="summary-strip">
         <div>
           <span>{tr('待查询或恢复')}</span>
-          <strong>{data.receipts.length}</strong>
+          <strong>{data.task_page.all_total}</strong>
         </div>
         <div>
           <span>{tr('已记录提交')}</span>
@@ -327,12 +398,14 @@ export function Activity({ data, onRefresh }: { data: State; onRefresh?: () => v
           )}
         </section>
       )}
-      <Receipts tasks={data.tasks} onRefresh={onRefresh} />
-      <section className="section">
+      <Receipts {...props} />
+      <section className="section" aria-busy={historyLoading}>
         <div className="section-head">
           <h2>{tr('最近的提交')}</h2>
         </div>
-        {data.history.items.length ? (
+        {historyLoading ? (
+          <Empty>{tr('加载中…')}</Empty>
+        ) : data.history.items.length ? (
           <div className="table-wrap">
             <table>
               <thead>
@@ -357,17 +430,8 @@ export function Activity({ data, onRefresh }: { data: State; onRefresh?: () => v
                     <td>{statuses[row.status] ?? row.status}</td>
                     <td>
                       {row.saved} / {row.requested}
-                      {!!row.assets?.length && (
-                        <details>
-                          <summary>{tr('结果文件')}</summary>
-                          {row.assets.map((a) => (
-                            <p key={a.asset_id} className="asset-source">
-                              {a.relative_path}
-                              <br />
-                              <code>{a.asset_id}</code>
-                            </p>
-                          ))}
-                        </details>
+                      {row.saved > 0 && (
+                        <Results key={`${data.revision}:${row.saved}`} id={row.id} saved={row.saved} />
                       )}
                     </td>
                     <td>
@@ -381,6 +445,13 @@ export function Activity({ data, onRefresh }: { data: State; onRefresh?: () => v
           </div>
         ) : (
           <Empty>{tr('还没有提交记录。首次提交后会出现在这里。')}</Empty>
+        )}
+        {!historyLoading && (
+          <PageButtons
+            offset={data.history.offset}
+            total={data.history.total}
+            change={(history_offset) => onQuery({ ...query, history_offset })}
+          />
         )}
       </section>
     </>

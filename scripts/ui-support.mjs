@@ -48,6 +48,7 @@ export function createDavMock(path = '/ui-config.json') {
       return res.end(req.method === 'GET' ? state.text : undefined);
     }
     if (req.method === 'PUT') {
+      await state.beforePut?.();
       const ifMatch = req.headers['if-match'];
       const ifNone = req.headers['if-none-match'];
       if (ifNone === '*' && state.text !== null) return res.writeHead(412).end();

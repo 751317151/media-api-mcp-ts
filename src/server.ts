@@ -23,7 +23,8 @@ export function createMcp(gateway = new Gateway(), fixedRoots?: string[]) {
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: toolList }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     let roots = fixedRoots;
-    if (!roots && params.name !== 'media_list_models' && server.getClientCapabilities()?.roots) {
+    const needsRoots = params.name !== 'media_list_models' && params.name !== 'media_usage';
+    if (!roots && needsRoots && server.getClientCapabilities()?.roots) {
       try {
         roots = (await server.listRoots({}, { timeout: 5000, signal })).roots.map((r) => r.uri);
       } catch {

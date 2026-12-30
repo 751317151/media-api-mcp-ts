@@ -1,6 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { CONFIG_LIMIT } from './config.js';
 import { fail, requireThat } from './errors.js';
 import { localize } from './locale.js';
+import { discard } from './workspace.js';
 
 // WebDAV 远端配置存储：只使用环境变量中的地址与凭据，不把密码写入配置文件或返回给浏览器。
 export type WebDavSettings = {
@@ -19,6 +22,7 @@ export type WebDavRemote = {
 
 export type WebDavSync = {
   etag?: string | null;
+  revision?: string;
   url?: string;
   path?: string;
 };
@@ -103,8 +107,15 @@ async function request(
   } catch {
     fail('无法连接 WebDAV 服务。');
   }
+  if (method !== 'GET' || !response.ok) await response.body?.cancel().catch(() => {});
   requireThat(response.status < 300 || response.status >= 400, 'WebDAV 请求被重定向，已拒绝。');
   return response;
+}
+
+// If-Match 只接受可强比较的单个版本。无版本或弱版本不能证明两端一致。
+function strongEtag(response: Response) {
+  const value = response.headers.get('etag');
+  return value && /^"[^"\s]*"$/.test(value) ? value : null;
 }
 
 function failure(status: number): never {
@@ -122,10 +133,10 @@ export async function webdavInfo(settings: WebDavSettings): Promise<WebDavRemote
   }
   if (response.status === 404) return { exists: false, etag: null, modified: null, bytes: null };
   if (!response.ok) failure(response.status);
-  const length = Number(response.headers.get('content-length'));
+  const length = Number(response.headers.get('content-length') ?? Number.NaN);
   return {
     exists: true,
-    etag: response.headers.get('etag'),
+    etag: strongEtag(response),
     modified: response.headers.get('last-modified'),
     bytes: Number.isFinite(length) && length >= 0 ? length : null,
   };
@@ -136,7 +147,26 @@ export async function webdavGet(settings: WebDavSettings) {
   const response = await request(settings, 'GET');
   if (response.status === 404) fail('WebDAV 上还没有配置文件。');
   if (!response.ok) failure(response.status);
-  return { text: await response.text(), etag: response.headers.get('etag') };
+  try {
+    const message = '配置超过 4 MiB。';
+    requireThat(Number(response.headers.get('content-length') ?? 0) <= CONFIG_LIMIT, message);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (response.body)
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        requireThat(size <= CONFIG_LIMIT, message);
+        chunks.push(chunk);
+      }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+      return { text, etag: strongEtag(response) };
+    } catch {
+      fail('WebDAV 上的配置不是有效的媒体配置。');
+    }
+  } finally {
+    await response.body?.cancel().catch(() => {});
+  }
 }
 
 // 上传配置：远端已存在时用 If-Match 避免并发覆盖，不存在时用 If-None-Match 防止覆盖新建文件。
@@ -151,20 +181,22 @@ export async function webdavPut(
   const response = await request(settings, 'PUT', { headers, body: text });
   if (response.status === 412) failure(412);
   if (!response.ok) failure(response.status);
-  return { etag: response.headers.get('etag') };
+  return { etag: strongEtag(response) };
 }
 
 function syncPath(configPath: string) {
   return `${configPath}.webdav.json`;
 }
 
-// 记录最近一次成功同步的远端 ETag，用于发现其他设备对远端配置的修改。
+// 旧版记录没有本地修订号，需要重新核对后才能作为覆盖依据。
 export async function readWebDavSync(configPath: string): Promise<WebDavSync | undefined> {
   try {
     const raw = JSON.parse(await readFile(syncPath(configPath), 'utf8'));
     if (!raw || typeof raw !== 'object') return undefined;
     return {
       etag: typeof raw.etag === 'string' ? raw.etag : null,
+      revision:
+        typeof raw.revision === 'string' && /^[a-f0-9]{64}$/.test(raw.revision) ? raw.revision : undefined,
       url: typeof raw.url === 'string' ? raw.url : undefined,
       path: typeof raw.path === 'string' ? raw.path : undefined,
     };
@@ -174,5 +206,12 @@ export async function readWebDavSync(configPath: string): Promise<WebDavSync | u
 }
 
 export async function writeWebDavSync(configPath: string, sync: WebDavSync) {
-  await writeFile(syncPath(configPath), `${JSON.stringify(sync, null, 2)}\n`, { mode: 0o600 });
+  const path = syncPath(configPath);
+  const tmp = `${path}.${randomUUID()}.part`;
+  try {
+    await writeFile(tmp, `${JSON.stringify(sync, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    await rename(tmp, path);
+  } finally {
+    await discard(tmp);
+  }
 }
