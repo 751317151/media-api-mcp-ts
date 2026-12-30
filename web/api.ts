@@ -12,6 +12,7 @@ function tokenFromUrl() {
   return sessionStorage.getItem('media-console-token') ?? '';
 }
 const token = tokenFromUrl();
+export const localRetryDelays = [1000, 2000, 4000, 8000] as const;
 export async function request(path: string, options: RequestInit = {}) {
   const r = await fetch(path, {
     ...options,

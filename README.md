@@ -203,11 +203,27 @@ node dist/cli.js console --root "D:/Projects/MyGame"
 
 生成和编辑工具可传 `request_id`，例如 `{"prompt":"橘猫","request_id":"cat-scene-001"}`。每次有意生成新版本时用新的 ID。建议客户端使用 UUID。支持 8 到 128 位字母、数字、下划线和短横线。预检不占用 ID，也不检查其是否已使用。
 
-- 同一配置文件、同一项目的调用共享 SQLite 记录。带 ID 的请求在发出前先登记，数据库不可用时拒绝提交。独立于 `history_days`，只保存 ID 和有效输入的摘要、时间、原始提交状态，满 7 天后在下一次任务清理时移除。
+- 同一配置文件、同一项目的调用共享 SQLite 记录。带 ID 的请求在发出前先登记，数据库不可用时拒绝提交。独立于 `history_days`，防重记录保存 ID 和有效输入的摘要、时间、原始提交状态。关联记录保留阶段、进程、截止时间及保存数量，文件关联受历史期限限制。防重记录满 7 天后在下一次任务清理时移除。
 - 相同 ID 返回 `duplicate_request`，输入变化返回 `request_id_conflict`，均不重发。`original_submission_status` 仅反映首次调用结束时的状态，`unconfirmed` 表示仍在执行或结果不明。用 `media_status`、`media_history` 和项目素材核对，异步任务按回执查询。禁止自动换 ID 重试。
 - 生成失败时查看 `error_code` 和 `next_action`。`submission_uncertain` 需要核对服务商记录，`recoverable` 或 `partial_result` 先检查已保存文件和回执。未传 ID、删除数据库、不同配置或超出保留期的请求不共享此保护。原始 ID 不发给服务商，本地去重无法保证服务商账单只扣一次。
 - 服务商明确支持时，可在对应能力的“请求与结果设置”里指定“生成请求幂等头”。默认关闭。只有配置了 `idempotency_header` 且调用带 `request_id` 时，生成 POST 才发送按配置路径、项目和 ID 派生的键。详见[服务商配置](docs/providers.md)。
 - 可定位的参数错误返回 `error_field`，例如 `size` 或 `images[1]`。预检嵌套参数带 `arguments.` 前缀。未知参数名和参数值不会回显。
+
+### 费用和素材来源
+
+- 控制台确认页和 `media_validate_request` 按一次生成 POST 估价。模型的 `cost_usd` 优先，省略时沿用操作默认价，显式 `null` 表示未知，`0` 表示配置为零。预检返回 `estimated_usd`、`price_source`。启用预算时，`budget.daily_remaining_usd` 和 `monthly_remaining_usd` 是按 UTC 计算的共享剩余额度，未设对应上限时为 `null`。仅限制数量或时长无需定价。预检不预留额度，提交前会重新核算。实际费用以服务商账单为准。
+- 在“任务与用量”展开“结果文件”，或调用 `media_history` 查看当前项目的提交记录。每条记录的 `assets` 列出仍可核实的文件。已定价合计为 `estimated_usd`，未知笔数可用 `total - priced` 计算。
+- 在“项目素材”打开文件，或用 `media_get_asset` 查询 `provenance`。来源可核实时，`history_id` 对应提交记录的 `id`，`inputs` 按原顺序列出直接参考素材。外部上传只标记 `external`，无法再确认的参考素材标记 `unavailable`。旧文件或缺少历史记录时返回 `status: unknown`。
+- 关联按 `history_days` 保留，设为 0 时不新增来源记录。文件版本用本机文件标识、时间和大小核对，无法证明文件内容从未改变。移动、替换或更改文件元数据可能使关联失效。
+- 在控制台保存 `history_days: 0` 会清除该配置下所有项目的提交历史和素材关联。重新开启后，清理前已在运行的任务不会补写这些记录。项目文件、防重记录、预算和有效回执继续保留。直接编辑配置文件时，清理在任务进程读到关闭设置后生效。
+
+**断线后查询**　例如调用 `media_status` 并传入 `{"request_id":"cat-scene-001"}`。查看返回的 `submission.phase`、`elapsed_ms`、`assets`、`receipts` 和 `next_action`。查询仅读本地记录，不会补发生成请求。省略 ID 仍返回常规状态。
+
+- 控制台在确认时把随机 ID 保存到当前标签页的会话存储。刷新后打开“任务与用量”查看最近一次测试。新标签页或端口变化时可用原 ID 通过 MCP 查询。
+- 恢复页面后，如果查询失败或暂时查不到记录，控制台会在 1、2、4、8 秒后重试本地查询。也可点“查询本地状态”。重试不会重新生成或取消任务。
+- 发送前断开会中止本次操作。进入发送阶段后，原控制台服务继续等待和另存，直到完成或超时。请保持服务进程运行。MCP 客户端的取消行为不变。
+- `waiting`、`downloading`、`saving` 表示仍在处理。`recoverable` 时按回执的 `resume_with` 和最早查询时间恢复。`completed` 时查看素材和相对路径。关闭历史或文件变动后请到项目素材核对。
+- `uncertain` 或 `unknown` 时先核对项目文件和服务商账单。进程退出且没有有效回执时，无法取回丢失的同步响应。每次重新确认都是新的付费请求。
 
 ## 文件、隐私和恢复
 
@@ -254,7 +270,10 @@ npm pack
 
 - 给 `media_set_asset_tags` 传 `{"asset_id":"上次生成的 ID","tags":["封面","定稿"]}`，再用 `media_list_assets` 查询 `{"tag":"定稿","kind":"image"}`。最多 16 个标签，每个最多 48 个字符，去重后整组替换。标签区分大小写，随项目和素材路径保存在配置旁的 SQLite，独立于历史保留期。请勿写入敏感信息。同路径替换文件会继承标签。
 - `media_list_tasks` 支持 `pending`、`in_use`、`download`，只返回未过期回执。`created`、`expires`、`next_poll_at` 为 Unix 毫秒，`progress` 为百分比。旧回执或服务商未提供的信息可能为空。已结束的提交可查 `media_history`。
-- 服务商在查询或下载时返回有效的 `Retry-After`，服务会在等待前将截止时间写入对应回执。重启后仍有效，其他任务可以继续。出错时请查看 `retry_after_seconds`。提前恢复会返回 `pending` 和 `poll_after_seconds`。若 `next_poll_at` 已达到或超过 `expires`，请核对服务商记录，避免重复提交。
+- 异步提交、查询、取消或下载遇到有效的 `Retry-After` 时，等待截止时间随回执保留，重启后仍有效。提交或轮询成功但任务未完成，且服务商要求继续等待超过 5 秒时，有回执的任务即使设了 `wait:true` 也会返回 `pending`。按 `poll_after_seconds` 等待，出错时查看 `retry_after_seconds`。若 `next_poll_at` 已达到或超过 `expires`，请核对服务商记录，避免重复提交。
+- 使用 `poll.content_path` 的任务完成后，`content_pending: true` 表示已生成、待取件。任务列表沿用 `status: pending` 和 `kind: poll`，清除生成阶段的百分比。按 `poll_after_seconds` 等待或查看 `next_poll_at`，用原回执恢复。提前恢复或本地拒绝取消不会改写耗时。到期后直接取件，不再查询生成进度，也不会向已完成的任务发送取消请求。
+- `media_status` 与 `media_history` 只列出能核实版本的结果。旧记录缺少文件版本时仍保留已保存数量，按 `check_files` 提示查看项目素材，请勿据此重复生成。
+- `media_cancel_task` 返回 `pending` 表示取消尚未确认。保留原 `task_id`，到期后用 `media_get_task` 查询，任务仍可能完成。工作流回执只能用原计划调用 `media_run_workflow` 恢复，建议设置 `recover_only:true`。普通任务确认取消后返回 `cancelled`。轮询明确失败时返回 `provider_failed`，请核对服务商记录与账单。
 - 控制台的“任务与用量”按状态或“仅工作流”筛选，每页显示 10 条回执。按每条回执标注的工具恢复，注意到期时间。
 - 可独立运行 `node dist/cli.js worker --root "绝对项目路径"`，按 Ctrl+C 停止。加 `--once` 仅处理本轮已到查询时间的任务，等待本轮处理结束后退出。进程只查询和下载已有任务，不提交生成、不取消。关闭 MCP 客户端后需保持该进程运行。重启时使用相同配置、项目和回执凭据。
 - 后台进程启动时读取根级 `max_concurrency`（默认 4）。同一轮中优先处理即将过期的回执，慢请求仍在执行时，空闲位置可处理其他任务。需要串行处理时设为 1，修改后重启后台进程。

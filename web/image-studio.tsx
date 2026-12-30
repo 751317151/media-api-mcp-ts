@@ -23,12 +23,17 @@ import { IMAGE_LIMIT } from '../src/core/errors.js';
 import { request } from './api.js';
 import type { Model, State } from './main.js';
 import { getOperation, labels, type Op, routePreview } from './profile.js';
+import type { useSubmission } from './submission.js';
 
 export type Reference = { name: string; bytes: number; id: string } & (
   | { file: File }
   | { output: string; revision: string }
 );
+
+import { Estimate, type Quote } from './pricing.js';
+
 interface Result {
+  error_code?: string;
   status: string;
   task_id?: string;
   submitted: boolean;
@@ -66,6 +71,7 @@ interface Props {
   setReferences: (next: Reference[]) => void;
   onConfig: () => void;
   onLibrary: () => void;
+  tracking: ReturnType<typeof useSubmission>;
   onFinish: () => void;
 }
 const modelKey = (m: Model) => JSON.stringify([m.profile, m.model]);
@@ -334,6 +340,7 @@ export function InterfaceTest({
   setReferences,
   onConfig,
   onLibrary,
+  tracking,
   onFinish,
 }: Props) {
   const [selection, setSelection] = useState('');
@@ -377,12 +384,12 @@ export function InterfaceTest({
   const dialog = useRef<HTMLDialogElement>(null);
   const inFlight = useRef(false);
   const [draft, setDraft] = useState<{
+    request_id: string;
     args: ReturnType<typeof settings>;
     revision: string;
     files: Reference[];
     endpoint: string;
     operation: Op;
-    estimate?: number;
   }>();
   const maxPrompt = model?.prompt_max ?? 12000;
   const tooMany = `此模型最多接收 ${limit} 张参考图，请移除多余图片或选择其他模型。`;
@@ -399,12 +406,7 @@ export function InterfaceTest({
             : prompt.length > maxPrompt
               ? '提示词超出当前模型的长度限制。'
               : '';
-  useEffect(() => {
-    if (!busy) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [busy]);
+
   function add(files: FileList | null) {
     if (!files?.length || busy) return;
     const list = Array.from(files);
@@ -454,6 +456,7 @@ export function InterfaceTest({
     }
     setError('');
     setDraft({
+      request_id: crypto.randomUUID(),
       args,
       revision: data.revision,
       files: references,
@@ -464,7 +467,6 @@ export function InterfaceTest({
         profile.base_url,
         model.model,
       ),
-      estimate: model.estimated_usd,
     });
   }
   function move(index: number, step: -1 | 1) {
@@ -474,14 +476,46 @@ export function InterfaceTest({
     next.splice(index + step, 0, item);
     setReferences(next);
   }
+  const [quote, setQuote] = useState<Quote>();
+  const [quoteError, setQuoteError] = useState('');
+  useEffect(() => {
+    setQuote(undefined);
+    setQuoteError('');
+    if (!draft) return;
+    const ctrl = new AbortController();
+    const { profile, model, capability, n, duration } = draft.args;
+    void request('/api/quote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'If-Match': draft.revision },
+      body: JSON.stringify({ profile, model, capability, n, duration }),
+      signal: ctrl.signal,
+    })
+      .then((r) => r.json())
+      .then((q) => {
+        if (!ctrl.signal.aborted) setQuote(q);
+      })
+      .catch((e) => {
+        if (!ctrl.signal.aborted) setQuoteError(e.message);
+      });
+    return () => ctrl.abort();
+  }, [draft]);
   useEffect(() => {
     if (draft && !dialog.current?.open) dialog.current?.showModal();
   }, [draft]);
   async function submit() {
-    if (!draft || inFlight.current || draft.revision !== data.revision) return;
+    if (!draft || !quote || quote.error_code || inFlight.current || draft.revision !== data.revision)
+      return;
+    if (!tracking.start(draft.request_id)) {
+      dialog.current?.close();
+      setError('浏览器无法保存请求 ID，本次未提交。请启用会话存储后重试。');
+      return;
+    }
     inFlight.current = true;
     const form = new FormData();
-    form.append('options', JSON.stringify({ ...draft.args, confirm_upload: true }));
+    form.append(
+      'options',
+      JSON.stringify({ ...draft.args, request_id: draft.request_id, confirm_upload: true }),
+    );
     for (const [i, f] of draft.files.entries()) {
       if ('file' in f) form.append('image', f.file, `input-${i + 1}`);
       else form.append('image', `${f.revision}/${f.name}`);
@@ -490,6 +524,7 @@ export function InterfaceTest({
     setError('');
     setBusy(true);
     setResult(undefined);
+    let rejected = false;
     try {
       const response = await request('/api/test', {
         method: 'POST',
@@ -497,6 +532,11 @@ export function InterfaceTest({
         body: form,
       });
       const result: Result = await response.json();
+      if (
+        !result.submitted &&
+        !['duplicate_request', 'request_id_conflict'].includes(result.error_code ?? '')
+      )
+        rejected = true;
       setResult(result);
       setResultFolder(output);
     } catch (e) {
@@ -506,6 +546,7 @@ export function InterfaceTest({
           : (e as Error).message,
       );
     } finally {
+      tracking.finish(draft.request_id, rejected);
       inFlight.current = false;
       setBusy(false);
       onFinish();
@@ -740,11 +781,13 @@ export function InterfaceTest({
             {busy ? <LoaderCircle className="spin" size={30} /> : <FlaskConical size={30} />}
             <p>
               {busy
-                ? '正在等待接口响应，请保留此页面。'
+                ? '发送后可在任务与用量中查询，请勿重复提交。'
                 : result
                   ? result.status === 'pending'
                     ? '任务待查询，请使用 media_get_task 查询进度。'
-                    : '没有收到可保存的文件'
+                    : result.status === 'cancelled'
+                      ? '服务商已确认取消任务。'
+                      : '没有收到可保存的文件'
                   : '提交后在这里查看测试结果'}
             </p>
           </div>
@@ -830,6 +873,11 @@ export function InterfaceTest({
               {capability === 'speech' ? '朗读文本' : '提示词'}。
               {kind === 'image' ? `生成 ${draft.args.n ?? 1} 张图片。` : ''}服务商可能收费。
             </p>
+            {tracking.warning && (
+              <p className="notice error">
+                上次测试尚未确认完成。请先核对任务和服务商记录，重新确认会发起新请求，可能重复收费。
+              </p>
+            )}
             <code>{draft.endpoint}</code>
             <ResultMapping op={draft.operation} count={draft.files.length} />
             <p>
@@ -851,7 +899,7 @@ export function InterfaceTest({
               ))}
             </ol>
             <p className="confirm-prompt">{draft.args.prompt}</p>
-            {draft.estimate != null && <p>预计本次费用约 {draft.estimate} 美元，以服务商账单为准。</p>}
+            {quoteError ? <p role="alert">{quoteError}</p> : <Estimate quote={quote} />}
             {draft.revision !== data.revision && <p role="alert">接口配置已变化，请取消并重新确认。</p>}
             <div className="button-row">
               <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
@@ -860,7 +908,7 @@ export function InterfaceTest({
               <button
                 type="button"
                 className="primary"
-                disabled={busy || draft.revision !== data.revision}
+                disabled={busy || !quote || !!quote.error_code || draft.revision !== data.revision}
                 onClick={() => void submit()}
               >
                 <Check size={16} />

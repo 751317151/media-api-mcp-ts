@@ -15,6 +15,7 @@ export class Trace {
   readonly errors: string[] = [];
   readonly warnings: string[] = [];
   submitted = false;
+  providerFailed = false;
   selection?: { profile: string; model: string; capability: Action; selection_reason: SelectionReason };
   duplicate?: 'duplicate_request' | 'request_id_conflict';
   originalStatus?: string;
@@ -22,6 +23,7 @@ export class Trace {
   stage = 'Local checks';
   count = 0;
   taskId?: string;
+  contentPending = false;
   progress?: number;
   pollAfter?: number;
   retryAt?: number;

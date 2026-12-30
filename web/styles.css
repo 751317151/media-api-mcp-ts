@@ -856,3 +856,36 @@ td {
     animation: none;
   }
 }
+
+.asset-source {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 30rem;
+  line-height: 1.55;
+}
+.asset-source code {
+  white-space: normal;
+  word-break: break-all;
+}
+.estimate {
+  background: var(--soft, #f1f5f9);
+  border-radius: 8px;
+  padding: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.estimate small {
+  display: block;
+}
+.submission {
+  padding: 16px;
+  margin-block: 12px;
+  overflow-wrap: anywhere;
+}
+.submission p {
+  margin: 8px 0 0;
+}
+.submission .section-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}

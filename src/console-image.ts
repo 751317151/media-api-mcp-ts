@@ -13,6 +13,7 @@ const options = z.strictObject({
   profile: z.string().min(1).max(48),
   model: z.string().max(256),
   confirm_upload: z.literal(true),
+  request_id: inputs.media_generate_image.shape.request_id,
   capability: z.enum(actions).default('image_to_image'),
   prompt: inputs.media_generate_image.shape.prompt,
   params: inputs.media_generate_image.shape.params,
@@ -22,6 +23,13 @@ const options = z.strictObject({
   fps: inputs.media_generate_video.shape.fps,
   voice: inputs.media_generate_speech.shape.voice,
   speed: inputs.media_generate_speech.shape.speed,
+});
+export const quoteOptions = options.pick({
+  profile: true,
+  model: true,
+  capability: true,
+  n: true,
+  duration: true,
 });
 const testTools = {
   image: 'media_generate_image',
@@ -111,7 +119,7 @@ export async function testSubmission(
         revision && /^[a-f0-9]{64}$/.test(revision) && name && !extra.length && isAsset(name),
         '请选择当前项目中的图片素材。',
       );
-      const [file] = await readInputs(root, [`${cfg.output}/${name}`]);
+      const [file] = await readInputs(root, [`${cfg.output}/${name}`], cfg.output);
       requireThat(file && file.data.length <= remaining, '参考图合计不能超过 24 MiB。');
       requireThat(
         createHash('sha256').update(file.data).digest('hex') === revision,

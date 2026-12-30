@@ -88,7 +88,9 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
           value={value.history_days}
           set={(v) => change({ ...value, history_days: v ? Number(v) : undefined })}
         />
-        <p className="field-help wide">填 0 关闭历史记录。预算和请求去重仍然生效。</p>
+        <p className="field-help wide">
+          保存为 0 会清除该配置下所有项目的提交历史和素材关联。项目文件、回执、预算和请求去重记录保留。
+        </p>
         <h3 className="wide">共享预算</h3>
         {moneyFields.map(([key, label, min, max, step]) => (
           <Field

@@ -1,30 +1,13 @@
-import { createHash } from 'node:crypto';
 import { lstat, readdir } from 'node:fs/promises';
-import { basename, join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { type Config, type Medium, outputFor } from '../core/config.js';
 import { fail, requireThat } from '../core/errors.js';
 import { outputFolder } from '../core/workspace.js';
 import { inspectFile } from './files.js';
 
-export function mediaName(name: string, kind: Medium) {
-  if (!/^\d{14}-[\da-f]{8}-[\da-f]{3}-\d+\.[a-z0-9]+$/.test(name)) return false;
-  return {
-    image: /\.(png|jpg|webp)$/,
-    video: /\.(mp4|mov|webm)$/,
-    audio: /\.(mp3|ogg|aac|flac|wav|m4a|webm|weba)$/,
-  }[kind].test(name);
-}
+import { assetReference, mediaName, versionOf } from './identity.js';
 
-// IDs identify a published path within one resolved workspace. They never confer read permission.
-export function assetReference(root: string, path: string, kind: Medium) {
-  const relative_path = relative(root, path).split(sep).join('/');
-  const scope = process.platform === 'win32' ? root.toLowerCase() : root;
-  const digest = createHash('sha256')
-    .update(JSON.stringify([scope, kind, relative_path]))
-    .digest('hex')
-    .slice(0, 32);
-  return { relative_path, asset_id: `asset:${kind}:${digest}:${basename(path)}` };
-}
+export { assetReference, mediaName };
 
 const unavailable = 'No matching published asset in this project. Check media_list_assets.';
 function resolveAsset(root: string, cfg: Config, id: string) {
@@ -101,11 +84,16 @@ export async function listAssets(
   };
 }
 
-export async function getAsset(root: string, cfg: Config, id: string, preview: boolean) {
-  const { path, ...asset } = resolveAsset(root, cfg, id);
+export async function locateAsset(root: string, cfg: Config, id: string) {
+  const asset = resolveAsset(root, cfg, id);
   await outputFolder(root, outputFor(cfg, asset.kind), false);
-  const stat = await lstat(path).catch(() => fail(unavailable));
+  const stat = await lstat(asset.path).catch(() => fail(unavailable));
   requireThat(stat.isFile(), unavailable);
+  return { ...asset, version: versionOf(stat), bytes: stat.size, modified: stat.mtimeMs };
+}
+
+export async function getAsset(root: string, cfg: Config, id: string, preview: boolean) {
+  const { path, version: _, ...asset } = await locateAsset(root, cfg, id);
   const info = await inspectFile(path, asset.kind, preview);
-  return { ...asset, bytes: stat.size, modified: stat.mtimeMs, ...info };
+  return { ...asset, ...info };
 }

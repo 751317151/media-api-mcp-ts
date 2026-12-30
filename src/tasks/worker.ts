@@ -13,6 +13,7 @@ export async function runWorker(project: string, config: string, signal: AbortSi
   const gateway = new Gateway({ respectPollInterval: true });
   const retry = new Map<string, { after: number; attempt: number }>();
   const totals = { completed: 0, pending: 0, failed: 0 };
+  let cancelled = 0;
   const running = new Map<string, Promise<void>>();
   let wake: (() => void) | undefined;
   async function recover(task_id: string) {
@@ -34,7 +35,8 @@ export async function runWorker(project: string, config: string, signal: AbortSi
         after: Date.now() + 1000 * Number(result.structuredContent.poll_after_seconds ?? 3),
       });
     } else {
-      totals.completed++;
+      if (result.structuredContent?.status === 'cancelled') cancelled++;
+      else totals.completed++;
       retry.delete(task_id);
     }
   }
@@ -78,5 +80,5 @@ export async function runWorker(project: string, config: string, signal: AbortSi
   } finally {
     await Promise.all(running.values());
   }
-  return totals;
+  return cancelled ? { ...totals, cancelled } : totals;
 }

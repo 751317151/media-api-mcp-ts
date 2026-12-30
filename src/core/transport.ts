@@ -73,21 +73,22 @@ class TemporaryHttpError extends Problem {
   }
 }
 type RetryNotice = (until: number) => void;
+function retryDelayMs(response: Wire, now: number) {
+  const retry = response.headers['retry-after']?.trim();
+  if (!retry) return 0;
+  const wait = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now;
+  // Bound extreme values beyond the maximum seven-day receipt lifetime.
+  return Math.max(0, Math.min(wait, 8 * 86400000));
+}
 function checkHttp(response: Wire, source: string, onRetryAfter?: RetryNotice) {
-  const { status, headers } = response;
+  const { status } = response;
   if (status >= 200 && status < 300) return;
   const message = `${source} returned HTTP ${status}.`;
   if ([408, 429, 500, 502, 503, 504, 524].includes(status)) {
-    const retry = headers['retry-after']?.trim();
     const now = Date.now();
-    const wait = !retry
-      ? 0
-      : /^\d+$/.test(retry)
-        ? Number(retry) * 1000
-        : Math.max(0, Date.parse(retry) - now);
+    const wait = retryDelayMs(response, now);
     // Persist before sleeping so a disconnect or process exit cannot shorten the wait.
-    // Bound extreme values beyond the maximum seven-day receipt lifetime.
-    if (wait > 0) onRetryAfter?.(now + Math.min(wait, 8 * 86400000));
+    if (wait > 0) onRetryAfter?.(now + wait);
     if (!Number.isNaN(wait)) throw new TemporaryHttpError(message, wait);
   }
   fail(message);
@@ -154,9 +155,13 @@ export interface ProviderRequest {
   out: string;
   limit: number;
   cancel?: boolean;
+  content?: boolean;
   onRetryAfter?: RetryNotice;
+  onDispatch?: () => void;
 }
 export interface ResponseData {
+  retryAt?: number;
+  httpStatus?: number;
   file?: string;
   json?: unknown;
 }
@@ -203,14 +208,28 @@ export class ProviderClient {
     trace.count = 0;
     signal.throwIfAborted();
     trace.mark(`${req.method} waiting for response headers`);
-    if (req.method === 'POST' && !req.cancel) trace.submitted = true;
+    if (req.method === 'POST' && !req.cancel) {
+      req.onDispatch?.();
+      trace.submitted = true;
+    }
     const res = await wire(url, { method: req.method, agent, headers }, signal, req.body?.body);
     try {
       trace.mark(`${req.method} HTTP ${res.status} reading response`);
-      checkHttp(res, 'Provider', req.method === 'GET' ? req.onRetryAfter : undefined);
-      if (res.status === 204 || req.cancel) return { json: {} };
+      const onRetryAfter = req.method === 'GET' || req.cancel ? req.onRetryAfter : undefined;
+      checkHttp(res, 'Provider', onRetryAfter);
+      const now = Date.now();
+      const wait = retryDelayMs(res, now);
+      const retryAt = wait > 0 ? now + wait : undefined;
+      // The body may be truncated or the client may disconnect before it can be parsed.
+      if (retryAt) onRetryAfter?.(retryAt);
+      const meta: ResponseData = {};
+      if (req.cancel || req.content) meta.httpStatus = res.status;
+      if (retryAt) meta.retryAt = retryAt;
+      if (res.status === 204 || ((req.cancel || req.content) && res.status === 202))
+        return { ...meta, json: {} };
       const mime = res.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
       const binary = mime?.startsWith(`${req.kind}/`) || mime === 'application/octet-stream';
+      if (req.cancel && binary) return meta;
       const maximum = binary ? req.limit : MAX_JSON;
       const length = declared(res, maximum);
       const path = binary ? await temporary(req.out) : undefined;
@@ -230,6 +249,7 @@ export class ProviderClient {
         }
         requireThat(length === undefined || trace.count === length, 'Incomplete provider response.');
         if (path) return { file: path };
+        if (req.cancel && !trace.count) return meta;
         trace.mark('Decode provider JSON');
         let json: unknown;
         try {
@@ -238,9 +258,11 @@ export class ProviderClient {
           fail('Invalid JSON. Check response mapping and media content type.');
         }
         requireThat(json && typeof json === 'object', 'Expected a JSON object, array or media response.');
-        return { json };
+        return { ...meta, json };
       } catch (e) {
         await discard(path);
+        if (retryAt && transient(e))
+          throw new TemporaryHttpError('Provider response interrupted.', Math.max(0, retryAt - Date.now()));
         throw e;
       }
     } finally {

@@ -10,6 +10,7 @@ import { mediaLimit, recordFor, type Session, ttl } from '../tasks/session.js';
 import type { Claim } from '../tasks/store.js';
 import { assetReference } from './catalog.js';
 import { decode, type FileInfo, inspectFile } from './files.js';
+import { versionOf } from './identity.js';
 
 interface Slot {
   asset: Asset;
@@ -66,6 +67,7 @@ async function readSlot(
     }
   }
   requireThat(asset.url, 'Expected a media URL or Base64 string at this position.');
+  batch.session.stage('downloading');
   await download(asset.url, path, limit, trace, signal, batch.network, (until) =>
     batch.session.defer(slot.ticket ?? batch.poll, until),
   );
@@ -89,7 +91,8 @@ async function processBatch(batch: Batch, slots: Slot[]) {
       await commit(async () => {
         signal.throwIfAborted();
         current.mark(`Save ${kind}`);
-        const bytes = (await stat(path)).size;
+        session.stage('saving');
+        const { size: bytes } = await stat(path);
         const final = await saveFile(out, path, `${stamp}-${item.index}.${info.extension}`);
         item.saved = {
           ...info,
@@ -98,6 +101,12 @@ async function processBatch(batch: Batch, slots: Slot[]) {
           bytes,
         };
         // Once publication starts, finish the task bookkeeping even on client cancellation.
+        try {
+          const published = await stat(final);
+          await session.published(item.saved, item.index, published.mtimeMs, versionOf(published));
+        } catch {
+          trace.warn('Unable to verify published file. Check project assets.');
+        }
         if (item.ticket) session.retire(item.ticket);
         else await session.cover(poll, item.asset.position);
       });
@@ -146,6 +155,7 @@ export async function deliver(
       slot.ticket = await session.track(
         recordFor(target, out, 1, 'download', asset.url, session.history),
         ttl(target),
+        slot.index,
       );
       if (slot.ticket) await session.cover(poll, asset.position);
     }

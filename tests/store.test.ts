@@ -49,6 +49,45 @@ describe('protected recovery records and task history', () => {
     }
   });
   beforeEach(() => vi.stubEnv('MEDIA_API_TASK_KEY', randomBytes(32).toString('base64')));
+  it('repairs old pickup metadata from the protected receipt without losing its deadline', async () => {
+    const { root, config } = await sandbox();
+    const store = setup(config);
+    const due = Date.now() + 20000;
+    const legacy = await store.begin(
+      root,
+      { ...entry(root), contentReady: true },
+      3600,
+      undefined,
+      undefined,
+      undefined,
+      due,
+    );
+    store.progress(legacy.code, 90, 51);
+    store.release(legacy);
+    const next = setup(config);
+    await next.claim(root, legacy.code);
+    expect(
+      next.db.prepare('SELECT kind,next_poll,progress FROM task_info WHERE code=?').get(legacy.code),
+    ).toMatchObject({ kind: 'content', next_poll: null, progress: null });
+    expect(next.retryAt(legacy.code, true)).toBe(due);
+  });
+  it('rolls back the pickup stage if the public task update fails', async () => {
+    const { root, config } = await sandbox();
+    const store = setup(config);
+    const job = await store.begin(root, entry(root), 3600);
+    store.progress(job.code, 10, 32);
+    store.db.exec(
+      "CREATE TRIGGER reject_stage BEFORE UPDATE ON task_info BEGIN SELECT RAISE(ABORT,'stage unavailable'); END",
+    );
+    job.entry.contentReady = true;
+    await expect(store.update(job)).rejects.toThrow(/stage unavailable/);
+    store.release(job);
+    const restored = await store.claim(root, job.code);
+    expect(restored.entry.contentReady).toBeUndefined();
+    expect(
+      store.db.prepare('SELECT kind,progress FROM task_info WHERE code=?').get(job.code),
+    ).toMatchObject({ kind: 'poll', progress: 32 });
+  });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();

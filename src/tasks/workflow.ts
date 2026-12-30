@@ -38,6 +38,7 @@ interface Checkpoint {
   task_id?: string;
   next_poll_at?: number;
   progress?: number;
+  content_pending?: boolean;
   uncertain?: boolean;
   stopped?: boolean;
 }
@@ -55,7 +56,7 @@ function checkpoint(store: TaskStore | undefined, id: string, plan: string): Che
   // Recover an interrupted handoff between receipt creation and checkpoint save.
   if (store?.hasTable('flow_receipts') && (state.uncertain || state.task_id)) {
     const active = store.db
-      .prepare(`SELECT r.code,t.next_poll,t.progress FROM flow_receipts f JOIN receipts r ON r.code=f.code
+      .prepare(`SELECT r.code,t.kind,t.next_poll,t.progress FROM flow_receipts f JOIN receipts r ON r.code=f.code
       LEFT JOIN task_info t ON t.code=f.code WHERE f.step=? AND r.expires>?
       ORDER BY r.rowid DESC LIMIT 1`)
       .get(digest([id, state.steps.length]), Date.now());
@@ -64,7 +65,9 @@ function checkpoint(store: TaskStore | undefined, id: string, plan: string): Che
         state.next_poll_at = Number(active.next_poll ?? 0);
         delete state.progress;
       }
-      if (active.progress != null) state.progress = Number(active.progress);
+      state.content_pending = active.kind === 'content' || undefined;
+      if (state.content_pending) delete state.progress;
+      else if (active.progress != null) state.progress = Number(active.progress);
       state.next_poll_at = Math.max(
         state.next_poll_at ?? 0,
         Number(active.next_poll ?? 0),
@@ -83,6 +86,7 @@ function pendingInfo(state: Checkpoint) {
   if (!state.task_id) return {};
   return {
     task_id: state.task_id,
+    ...(state.content_pending ? { content_pending: true } : {}),
     progress: state.progress,
     poll_after_seconds: Math.max(0, Math.ceil(((state.next_poll_at ?? 0) - Date.now()) / 1000)),
   };
@@ -318,7 +322,7 @@ export async function workflow(
         if (from && !state.task_id) {
           const source = state.steps[from - 1];
           requireThat(source?.checksum, 'Previous image is unavailable.');
-          files = await readInputs(root, [imageReference(root, cfg, source.asset_id)]);
+          files = await readInputs(root, [imageReference(root, cfg, source.asset_id)], cfg.output);
           requireThat(
             files[0] && createHash('sha256').update(files[0].data).digest('hex') === source.checksum,
             'Previous image changed. Review the output before uploading.',
@@ -349,6 +353,8 @@ export async function workflow(
           session.close();
           submitted ||= trace.submitted;
         }
+        if (trace.status === 'cancelled')
+          trace.errors.push('Provider confirmed cancellation. Check billing separately.');
         if (trace.errors.length) {
           if (!trace.submitted && !trace.duplicate) state.uncertain = false;
           if (
@@ -364,8 +370,12 @@ export async function workflow(
             delete state.stopped;
             const [receipt] = trace.receipts;
             if (state.task_id !== receipt) {
+              delete state.content_pending;
               delete state.progress;
               delete state.next_poll_at;
+            } else if (trace.contentPending) {
+              state.content_pending = true;
+              delete state.progress;
             }
             state.task_id = receipt;
             if (trace.retryAt) state.next_poll_at = trace.retryAt;
@@ -375,7 +385,7 @@ export async function workflow(
           return result(state.uncertain ? 'uncertain' : 'failed', {
             failed_step: index + 1,
             errors: trace.errors,
-            error_code: limit?.code,
+            error_code: trace.providerFailed ? 'provider_failed' : limit?.code,
             receipts: [...trace.receipts],
             next_action: limit
               ? limit.code === 'profile_busy'
@@ -390,7 +400,8 @@ export async function workflow(
         }
         if (trace.status === 'pending' && trace.taskId) {
           state.task_id = trace.taskId;
-          state.progress = trace.progress ?? state.progress;
+          state.content_pending = trace.contentPending || undefined;
+          state.progress = trace.contentPending ? undefined : (trace.progress ?? state.progress);
           state.uncertain = false;
           state.next_poll_at = Date.now() + (trace.pollAfter ?? 3) * 1000;
           lock.save();
@@ -409,6 +420,7 @@ export async function workflow(
           done.checksum = createHash('sha256').update(file.data).digest('hex');
         }
         state.steps.push(done);
+        delete state.content_pending;
         delete state.task_id;
         delete state.next_poll_at;
         delete state.progress;

@@ -21,6 +21,7 @@ export interface Receipt {
   max?: number;
   cancelEndpoint?: string;
   contentEndpoint?: string;
+  contentReady?: boolean;
   pollUrl?: string;
   pollSeconds?: number;
 }
@@ -35,6 +36,8 @@ interface RecordInput {
   action: Action;
   count: number;
   cost?: number;
+  source?: string;
+  model?: string;
   status: string;
 }
 const id = () => randomUUID().replaceAll('-', '');
@@ -42,6 +45,11 @@ export const hash = (path: string) =>
   createHash('sha256')
     .update(process.platform === 'win32' ? path.toLowerCase() : path)
     .digest('hex');
+export const requestKey = (root: string, requestId: string) =>
+  createHash('sha256')
+    .update(JSON.stringify([hash(root), requestId]))
+    .digest('hex');
+export const requestLifetime = 7 * 86400000;
 export const taskPath = (config: string) =>
   resolve(dirname(config), `media-${hash(resolve(config)).slice(0, 12)}.sqlite`);
 const unavailable = 'No matching receipt. Check project, expiry and provider history.';
@@ -88,9 +96,20 @@ export class TaskStore {
           'CREATE TABLE IF NOT EXISTS receipts (code TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,protected BLOB NOT NULL,owner TEXT,pid INTEGER);' +
           'CREATE INDEX IF NOT EXISTS by_scope ON receipts(scope,expires);' +
           'CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,profile TEXT,action TEXT,status TEXT,requested INTEGER,saved INTEGER DEFAULT 0,estimated_usd REAL);' +
+          'CREATE TABLE IF NOT EXISTS history_meta (id TEXT PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,model TEXT,price_source TEXT);' +
           'CREATE INDEX IF NOT EXISTS recent_history ON history(scope,created);' +
+          'CREATE TABLE IF NOT EXISTS history_epoch (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL);' +
           'CREATE TABLE IF NOT EXISTS submissions (key TEXT PRIMARY KEY,digest TEXT NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL);' +
           'CREATE INDEX IF NOT EXISTS submission_age ON submissions(created);' +
+          // A run may outlive its lookup key when history is retained for more than seven days.
+          'CREATE TABLE IF NOT EXISTS request_runs (id TEXT PRIMARY KEY, guard TEXT UNIQUE REFERENCES submissions(key) ON DELETE SET NULL, scope TEXT NOT NULL, created INTEGER NOT NULL, deadline INTEGER NOT NULL, pid INTEGER, phase TEXT NOT NULL, requested INTEGER NOT NULL, saved INTEGER DEFAULT 0, finished INTEGER, keep_files INTEGER NOT NULL);' +
+          'CREATE INDEX IF NOT EXISTS active_runs ON request_runs(scope,pid,created);' +
+          'CREATE TABLE IF NOT EXISTS request_receipts (code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE, run TEXT NOT NULL REFERENCES request_runs(id) ON DELETE CASCADE, position INTEGER);' +
+          'CREATE INDEX IF NOT EXISTS run_receipts ON request_receipts(run);' +
+          'CREATE TABLE IF NOT EXISTS request_files (run TEXT NOT NULL REFERENCES request_runs(id) ON DELETE CASCADE, position INTEGER NOT NULL, asset TEXT NOT NULL, modified REAL NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(run,position));' +
+          'CREATE INDEX IF NOT EXISTS file_lookup ON request_files(asset);' +
+          'CREATE TABLE IF NOT EXISTS file_versions (run TEXT,position INTEGER,version TEXT NOT NULL,PRIMARY KEY(run,position),FOREIGN KEY(run,position) REFERENCES request_files(run,position) ON DELETE CASCADE);' +
+          'CREATE TABLE IF NOT EXISTS history_inputs (run TEXT REFERENCES history(id) ON DELETE CASCADE,position INTEGER,asset TEXT,version TEXT,PRIMARY KEY(run,position));' +
           'CREATE TABLE IF NOT EXISTS asset_tags(scope TEXT,asset TEXT,tags TEXT NOT NULL,PRIMARY KEY(scope,asset));' +
           'CREATE TABLE IF NOT EXISTS task_info(code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE,kind TEXT,next_poll INTEGER,progress REAL);' +
           'CREATE TABLE IF NOT EXISTS task_retry(code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE,until_ms INTEGER NOT NULL);' +
@@ -146,7 +165,7 @@ export class TaskStore {
   }
   sweep(days: number) {
     const now = Date.now();
-    this.db.prepare('DELETE FROM submissions WHERE created<=?').run(now - 7 * 86400000);
+    this.db.prepare('DELETE FROM submissions WHERE created<=?').run(now - requestLifetime);
     for (const row of this.db
       .prepare('SELECT code,owner,pid FROM receipts WHERE owner IS NOT NULL')
       .all()) {
@@ -166,13 +185,33 @@ export class TaskStore {
       .prepare('DELETE FROM receipts WHERE expires<=? AND owner IS NULL RETURNING protected')
       .all(now);
     for (const row of gone) releaseProtected(row.protected as Uint8Array);
-    this.db.prepare('DELETE FROM history WHERE created<=?').run(now - days * 86400000);
+    return this.pruneHistory(days);
+  }
+  historyEpoch() {
+    return Number(this.db.prepare('SELECT epoch FROM history_epoch WHERE id=1').get()?.epoch ?? 0);
+  }
+  pruneHistory(days: number) {
+    const cutoff = days ? Date.now() - days * 86400000 : Number.MAX_SAFE_INTEGER;
+    return this.transaction(() => {
+      // Invalidate even sessions that haven't received a provider response or created a run yet.
+      if (!days)
+        this.db.exec('INSERT INTO history_epoch VALUES(1,1) ON CONFLICT(id) DO UPDATE SET epoch=epoch+1');
+      this.db.prepare('DELETE FROM history WHERE created<=?').run(cutoff);
+      this.db.prepare('UPDATE request_runs SET keep_files=0 WHERE keep_files=1 AND created<=?').run(cutoff);
+      this.db
+        .prepare('DELETE FROM request_files WHERE run IN (SELECT id FROM request_runs WHERE created<=?)')
+        .run(cutoff);
+      this.db
+        .prepare(
+          'DELETE FROM request_runs WHERE guard IS NULL AND created<=? AND NOT EXISTS (SELECT 1 FROM request_receipts WHERE run=request_runs.id)',
+        )
+        .run(cutoff);
+      return this.historyEpoch();
+    });
   }
   // Claim before the POST. Even a process crash must leave a duplicate guard behind.
   reserve(root: string, requestId: string, digest: string) {
-    const key = createHash('sha256')
-      .update(JSON.stringify([hash(root), requestId]))
-      .digest('hex');
+    const key = requestKey(root, requestId);
     const result = this.db
       .prepare(
         "INSERT INTO submissions(key,digest,created,status) VALUES(?,?,?,'unconfirmed') ON CONFLICT(key) DO NOTHING",
@@ -198,7 +237,15 @@ export class TaskStore {
       .all(hash(root), Date.now() + 60000, Date.now())
       .map((r) => String(r.code));
   }
-  async begin(root: string, entry: Receipt, ttl: number, step?: string) {
+  async begin(
+    root: string,
+    entry: Receipt,
+    ttl: number,
+    step?: string,
+    run?: string,
+    position?: number,
+    retryAt?: number,
+  ) {
     requireThat(entry.value.length > 0 && entry.value.length <= 16384, 'Invalid recovery reference.');
     const code = id();
     const owner = id();
@@ -212,7 +259,14 @@ export class TaskStore {
         this.db
           .prepare('INSERT INTO task_info(code,kind,next_poll) VALUES(?,?,?)')
           .run(code, entry.kind, entry.pollSeconds ? created + entry.pollSeconds * 1000 : null);
+        if (retryAt) this.defer(code, retryAt);
         if (step) this.db.prepare('INSERT INTO flow_receipts VALUES(?,?)').run(code, step);
+        if (run)
+          this.db
+            .prepare(
+              'INSERT INTO request_receipts(code,run,position) SELECT ?,id,? FROM request_runs WHERE id=?',
+            )
+            .run(code, position ?? null, run);
       });
       this.held.set(code, owner);
       return { code, owner, entry, blob };
@@ -245,23 +299,42 @@ export class TaskStore {
       .get(owner, process.pid, code, scope, row.owner ?? null, now);
     requireThat(acquired, 'Receipt is in use or unavailable.');
     this.held.set(code, owner);
+    const blob = acquired.protected as Uint8Array;
+    let entry: Receipt;
     try {
-      const blob = acquired.protected as Uint8Array;
       requireThat(blob.byteLength < 256 * 1024, unavailable);
-      const entry = JSON.parse(await unprotect(code, blob)) as Receipt;
-      return { code, owner, entry, blob };
+      entry = JSON.parse(await unprotect(code, blob)) as Receipt;
     } catch {
       this.release({ code, owner });
       fail('Could not open receipt. Check OS credentials or MEDIA_API_TASK_KEY.');
     }
+    // Earlier versions stored the pickup stage only inside the protected receipt.
+    try {
+      if (entry.contentReady) this.markContent(code);
+      return { code, owner, entry, blob };
+    } catch (error) {
+      this.release({ code, owner });
+      throw error;
+    }
+  }
+  private markContent(code: string) {
+    this.db
+      .prepare(`INSERT INTO task_info(code,kind) VALUES(?,'content')
+      ON CONFLICT(code) DO UPDATE SET kind='content',progress=NULL,next_poll=NULL
+      WHERE kind IS NOT 'content' OR progress IS NOT NULL OR next_poll IS NOT NULL`)
+      .run(code);
   }
   async update(claim: Claim) {
     const blob = await protect(claim.code, JSON.stringify(claim.entry));
     try {
-      const result = this.db
-        .prepare('UPDATE receipts SET protected=? WHERE code=? AND owner=?')
-        .run(blob, claim.code, claim.owner);
-      requireThat(result.changes === 1, unavailable);
+      this.transaction(() => {
+        const result = this.db
+          .prepare('UPDATE receipts SET protected=? WHERE code=? AND owner=?')
+          .run(blob, claim.code, claim.owner);
+        requireThat(result.changes === 1, unavailable);
+        // Commit the public stage with the protected receipt. Keep task_retry intact.
+        if (claim.entry.contentReady) this.markContent(claim.code);
+      });
       releaseProtected(claim.blob);
       claim.blob = blob;
     } catch (e) {
@@ -282,9 +355,8 @@ export class TaskStore {
     this.db.prepare('UPDATE receipts SET owner=NULL,pid=NULL WHERE code=? AND owner=?').run(code, owner);
     this.held.delete(code);
   }
-  record(root: string, info: RecordInput, days: number) {
+  record(root: string, info: RecordInput, days: number, key = id()) {
     if (!days) return '';
-    const key = id();
     this.db
       .prepare(
         'INSERT INTO history(id,scope,created,profile,action,status,requested,estimated_usd) VALUES(?,?,?,?,?,?,?,?)',
@@ -299,6 +371,8 @@ export class TaskStore {
         info.count,
         info.cost ?? null,
       );
+    if (info.source)
+      this.db.prepare('INSERT INTO history_meta VALUES(?,?,?)').run(key, info.model ?? null, info.source);
     return key;
   }
   finish(key: string, state: string, saved: number) {
@@ -316,9 +390,10 @@ export class TaskStore {
   history(root: string, limit: number, days = 30) {
     const scope = hash(root);
     const cutoff = Date.now() - days * 86400000;
+    const meta = this.hasTable('history_meta');
     const items = this.db
       .prepare(
-        'SELECT id,created,profile,action,status,requested,saved,estimated_usd FROM history WHERE scope=? AND created>? ORDER BY created DESC,rowid DESC LIMIT ?',
+        `SELECT h.id,created,profile,action,status,requested,saved,estimated_usd${meta ? ',model,price_source' : ''} FROM history h ${meta ? 'LEFT JOIN history_meta m ON m.id=h.id' : ''} WHERE scope=? AND created>? ORDER BY created DESC,h.rowid DESC LIMIT ?`,
       )
       .all(scope, cutoff, limit);
     const totals = this.db
@@ -330,6 +405,7 @@ export class TaskStore {
       items,
       total: Number(totals?.total),
       priced: Number(totals?.priced),
+      unpriced: Number(totals?.total) - Number(totals?.priced),
       estimated_usd: Number(totals?.estimate),
     };
   }

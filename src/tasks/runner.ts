@@ -23,6 +23,7 @@ import {
   controlsFor,
   endpoint,
   type FileInput,
+  isCancelled,
   jobId,
   prepare,
   select,
@@ -33,9 +34,9 @@ import {
 } from '../providers/adapter.js';
 import { pollEndpoint, submissionEndpoint } from '../providers/endpoints.js';
 import type { Arguments, ToolName } from '../tools.js';
-import { checkLimits, reserveLimits } from './limits.js';
+import { quoteRequest, reserveLimits } from './limits.js';
 import { expectedOutput, mediaLimit, recordFor, type Session, ttl } from './session.js';
-import { type Claim, readStore } from './store.js';
+import type { Claim } from './store.js';
 
 export function generationTarget(cfg: Config, action: Action, args: Arguments, count?: number) {
   const t = resolveModel(cfg, action, args);
@@ -58,6 +59,7 @@ async function prepareSubmission(
       (await readInputs(
         root,
         paths.map((p) => imageReference(root, cfg, p)),
+        cfg.output,
       )))
     : [];
   const body = await prepare(t, args, uploads);
@@ -77,20 +79,9 @@ export async function validateRequest(
   await authHeaders(t.name, t.profile);
   const { uploads } = await prepareSubmission(root, cfg, t, args);
   const controls = controlsFor(t.op, action);
-  const estimate = cfg.budget
-    ? readStore(config, (store) => checkLimits(cfg, t, args.n ?? 1, variablesFor(t, args).duration, store))
-    : undefined;
   return {
     valid: true,
-    ...(cfg.budget
-      ? {
-          budget: {
-            ...cfg.budget,
-            daily_used_usd: estimate?.daily_used_usd,
-            monthly_used_usd: estimate?.monthly_used_usd,
-          },
-        }
-      : {}),
+    ...quoteRequest(config, cfg, t, args.n ?? 1, variablesFor(t, args).duration),
     submitted: false,
     capability: action,
     profile: t.name,
@@ -110,7 +101,6 @@ export async function validateRequest(
     input_images: uploads.length,
     input_bytes: uploads.reduce((sum, file) => sum + file.data.length, 0),
     requested: args.n ?? 1,
-    estimated_usd: t.op.cost_usd ?? null,
     output,
   };
 }
@@ -122,6 +112,7 @@ export class Runner {
     readonly network?: Network,
     private readonly references?: FileInput[],
     private readonly laterStepMicros = 0,
+    private readonly onDispatch?: () => void,
   ) {}
   private async execute(
     t: Target,
@@ -181,12 +172,12 @@ export class Runner {
                 ]),
               )
               .digest('hex');
-            const key = session.reserve(args.request_id, fingerprint);
+            const key = session.reserve(args.request_id, fingerprint, n, profile.timeout);
             if (op.idempotency_header) submissionHeaders = { ...headers, [op.idempotency_header]: key };
           }
         };
         let reconcile: ReturnType<typeof reserveLimits>;
-        if (this.cfg.budget || t.profile.max_concurrency) {
+        if (args.request_id || this.cfg.budget || t.profile.max_concurrency) {
           const store = session.store;
           requireThat(store, 'Local storage unavailable. Cannot enforce limits.');
           reconcile = store.transaction(() => {
@@ -200,11 +191,15 @@ export class Runner {
               this.laterStepMicros,
             );
           });
-        } else reserveRequest();
+        }
         try {
           response = await client.call({
             ...common,
             method: 'POST',
+            onDispatch: () => {
+              session.stage('waiting');
+              this.onDispatch?.();
+            },
             headers: submissionHeaders,
             url,
             body,
@@ -215,7 +210,7 @@ export class Runner {
           } catch {
             trace.warn('Check local budget reservations before retrying.');
           }
-          if (trace.submitted) session.log(t, n);
+          if (trace.submitted) await session.log(t, n, uploads);
         }
         if (poll) {
           job = jobId(response.json, poll);
@@ -224,10 +219,27 @@ export class Runner {
           ticket = await session.track(
             { ...recordFor(t, out, n, 'poll', job, session.history), pollUrl },
             ttl(t),
+            undefined,
+            response.retryAt,
           );
         }
       }
       if (poll) {
+        const schedulePoll = (claim: Claim) => {
+          try {
+            session.store?.progress(claim.code, poll.interval, trace.progress);
+          } catch {
+            trace.warn('Could not save polling progress.');
+          }
+        };
+        const pending = () => {
+          trace.taskId = ticket?.code;
+          trace.status = 'pending';
+          trace.pollAfter = Math.max(
+            poll.interval,
+            Math.ceil(((response.retryAt ?? 0) - Date.now()) / 1000),
+          );
+        };
         if (cancel) {
           const spec = poll.cancel;
           requireThat(spec && ticket, 'This provider does not support cancellation.');
@@ -236,32 +248,50 @@ export class Runner {
             ticket.entry.cancelEndpoint === descriptor.cancelEndpoint,
             'Cancellation configuration changed. Restore the original profile.',
           );
-          await client.call({
+          session.beginRecovery(ticket);
+          response = await client.call({
             ...common,
             method: spec.method,
             url: endpoint(profile, spec.path, job),
             cancel: true,
           });
-          session.retire(ticket);
-          trace.status = 'cancelled';
+          const state = select(response.json, poll.state) ?? select(response.json, 'status');
+          const confirmed =
+            response.httpStatus === 204 ||
+            (response.httpStatus !== 202 &&
+              (typeof state === 'string'
+                ? isCancelled(state)
+                : select(response.json, 'cancelled') === true ||
+                  select(response.json, 'canceled') === true));
+          if (confirmed) {
+            session.retire(ticket);
+            trace.status = 'cancelled';
+          } else {
+            // Restart the worker interval at acknowledgement, preserving any longer provider deadline.
+            schedulePoll(ticket);
+            response.retryAt = Math.max(response.retryAt ?? 0, session.store?.retryAt(ticket.code) ?? 0);
+            trace.warn('Cancellation not confirmed. Check the existing task before submitting again.');
+            pending();
+          }
           return;
         }
         requireThat((poll.routing === 'bfl') === Boolean(pollUrl), 'Original poll routing changed.');
         const query = pollEndpoint(t, job, pollUrl);
+        if (existing) session.beginRecovery(existing);
         const wait = args.wait ?? kind === 'image';
-        const pending = () => {
-          trace.taskId = ticket?.code;
-          trace.status = 'pending';
-          trace.pollAfter = poll.interval;
-        };
         if (!wait && !existing && ticket) {
           pending();
           return;
         }
-        while (true) {
+        while (!ticket?.entry.contentReady) {
+          const providerWait = (response.retryAt ?? 0) - Date.now();
+          if (ticket && providerWait > 5000) {
+            pending();
+            return;
+          }
           if (wait || !existing) {
             trace.mark('Waiting for next poll');
-            await delay(poll.interval * 1000, undefined, { signal });
+            await delay(Math.max(poll.interval * 1000, providerWait), undefined, { signal });
           }
           response = await client.call({
             ...common,
@@ -270,9 +300,14 @@ export class Runner {
           });
           trace.mark('Check existing job state');
           const state = stateOf(response.json, poll);
-          if (state === 'failed') {
+          if (state === 'cancelled' || state === 'failed') {
             if (ticket) session.retire(ticket);
-            fail('Provider marked this task failed or cancelled.');
+            if (state === 'cancelled') {
+              trace.status = 'cancelled';
+              return;
+            }
+            trace.providerFailed = true;
+            fail('Provider marked this task failed.');
           }
           if (state === 'ready') break;
           if (ticket) {
@@ -280,11 +315,7 @@ export class Runner {
             const scale = poll.progress_scale === 'fraction' ? 100 : 1;
             if (typeof progress === 'number' && progress >= 0 && progress * scale <= 100)
               trace.progress = Math.round(progress * scale * 100) / 100;
-            try {
-              session.store?.progress(ticket.code, poll.interval, trace.progress);
-            } catch {
-              trace.warn('Could not save polling progress.');
-            }
+            schedulePoll(ticket);
             if (!wait) {
               pending();
               return;
@@ -292,11 +323,42 @@ export class Runner {
           }
         }
         if (poll.content_path) {
+          const deferContent = (claim: Claim) => {
+            const minimum = Date.now() + poll.interval * 1000;
+            if ((response.retryAt ?? 0) < minimum) {
+              response.retryAt = minimum;
+              session.defer(claim, minimum);
+            }
+            pending();
+          };
+          // A terminal status may no longer be available when the content is retried.
+          if (ticket && !ticket.entry.contentReady) {
+            ticket.entry.contentReady = true;
+            await session.store?.update(ticket);
+          }
+          trace.contentPending = true;
+          trace.progress = undefined;
+          const remaining = (response.retryAt ?? 0) - Date.now();
+          if (remaining > 0) {
+            if (ticket && (!wait || remaining > 5000)) {
+              deferContent(ticket);
+              return;
+            }
+            trace.mark('Waiting for provider content');
+            await delay(remaining, undefined, { signal });
+          }
+          session.stage('downloading');
           response = await client.call({
             ...common,
             method: 'GET',
+            content: true,
             url: endpoint(profile, poll.content_path, job),
           });
+          if (response.httpStatus === 202) {
+            requireThat(ticket, 'Content is not ready. Check provider history.');
+            deferContent(ticket);
+            return;
+          }
         }
       }
       trace.mark(`Extract ${kind} results`);
@@ -339,17 +401,9 @@ export class Runner {
   }
   async resume(tool: ToolName, args: Arguments, signal: AbortSignal, respectPollInterval = false) {
     const cancel = tool === 'media_cancel_task';
-    const claim = await this.session.take(args.receipt ?? args.task_id ?? '', cancel);
+    const claim = await this.session.take(args.receipt ?? args.task_id ?? '', cancel, respectPollInterval);
+    if (!claim) return;
     const { entry } = claim;
-    // A worker can wait for a slot after scanning. Check again under exclusive ownership.
-    const wait = (this.session.store?.retryAt(claim.code, respectPollInterval) ?? 0) - Date.now();
-    if (!cancel && wait > 0) {
-      const { trace } = this.session;
-      trace.taskId = claim.code;
-      trace.pollAfter = Math.ceil(wait / 1000);
-      trace.status = 'pending';
-      return;
-    }
     const out = await outputFolder(this.session.root, expectedOutput(this.cfg, claim), false);
     requireThat(
       entry.output === out,
@@ -357,7 +411,7 @@ export class Runner {
     );
     if (!cancel) await outputFolder(this.session.root, expectedOutput(this.cfg, claim), true);
     if (entry.kind === 'download') {
-      requireThat(!cancel, 'A download receipt cannot cancel a provider job.');
+      this.session.beginRecovery(claim);
       return redownload(
         this.session,
         claim,

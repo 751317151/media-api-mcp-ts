@@ -8,8 +8,9 @@ import { getAsset, listAssets } from './media/catalog.js';
 import type { FileInput } from './providers/adapter.js';
 import { listTasks, readTags, setTags } from './tasks/directory.js';
 import { LimitError } from './tasks/limits.js';
+import { historyWithAssets, provenance } from './tasks/provenance.js';
 import { Runner, validateRequest } from './tasks/runner.js';
-import { discover, Session, snapshots, status } from './tasks/session.js';
+import { discover, Session, status } from './tasks/session.js';
 import { workflow } from './tasks/workflow.js';
 import { type Arguments, generationTools, inputs, parseTool, type ToolName } from './tools.js';
 
@@ -21,6 +22,7 @@ function local(info: Record<string, unknown>, isError = false): CallToolResult {
   };
 }
 function failureInfo(trace: Trace) {
+  if (trace.providerFailed) return { error_code: 'provider_failed', next_action: 'check_provider_history' };
   if (trace.duplicate)
     return {
       error_code: trace.duplicate,
@@ -41,18 +43,22 @@ function finished(trace: Trace): CallToolResult {
   const receipts = [...trace.receipts];
   const isError = trace.errors.length > 0;
   const lines = [
-    trace.status === 'pending'
-      ? `Task pending. Query ${trace.taskId} after ${trace.pollAfter} seconds.`
-      : trace.status === 'cancelled'
-        ? 'Provider accepted cancellation. Check billing separately.'
-        : `Saved ${files.length} file(s).`,
+    trace.status === 'pending' && trace.contentPending
+      ? `Generation completed. Fetch the result with ${trace.taskId} after ${trace.pollAfter} seconds.`
+      : trace.status === 'pending'
+        ? `Task pending. Query ${trace.taskId} after ${trace.pollAfter} seconds.`
+        : trace.status === 'cancelled'
+          ? 'Provider confirmed cancellation. Check billing separately.'
+          : trace.providerFailed
+            ? 'Provider reported task failure. Check provider history and billing.'
+            : `Saved ${files.length} file(s).`,
   ];
   for (const file of trace.saved)
     lines.push(
       `${file.width ? `${file.width}x${file.height}` : file.mime}  ${file.path} (relative_path: ${file.relative_path})`,
     );
   lines.push(...trace.errors, ...trace.warnings);
-  const retryAfter = Math.ceil(((trace.retryAt ?? 0) - Date.now()) / 1000);
+  const retryAfter = isError && receipts.length ? Math.ceil(((trace.retryAt ?? 0) - Date.now()) / 1000) : 0;
   if (retryAfter > 0) lines.push(`Wait at least ${retryAfter} seconds before recovery.`);
   if (receipts.length && trace.status !== 'pending')
     lines.push(`Use media_recover in this project for ${receipts.join(', ')}.`);
@@ -77,6 +83,7 @@ function finished(trace: Trace): CallToolResult {
       errors: trace.errors,
       warnings: trace.warnings,
       status: trace.status,
+      ...(trace.contentPending && trace.taskId ? { content_pending: true } : {}),
       ...(trace.taskId
         ? { task_id: trace.taskId, poll_after_seconds: trace.pollAfter, progress: trace.progress }
         : {}),
@@ -88,6 +95,7 @@ function finished(trace: Trace): CallToolResult {
 interface Upload {
   settings: Config;
   files: FileInput[];
+  onDispatch?: () => void;
 }
 /** Shared by stdio, the optional HTTP transport and the local console. */
 export class Gateway {
@@ -153,8 +161,7 @@ export class Gateway {
       }
       const root = await workspace(args.project_dir, ctx);
       if (tool === 'media_list_tasks') return local(listTasks(config, root, args));
-      if (tool === 'media_history')
-        return local(snapshots(config, root, true, args.limit, cfg.history_days));
+      if (tool === 'media_history') return local(await historyWithAssets(config, root, cfg, args.limit));
       const signal = ctx.signal ?? new AbortController().signal;
       let action = generationTools[tool];
       if (action === 'image' && (hasFiles || args.image || args.images)) action = 'image_to_image';
@@ -172,6 +179,7 @@ export class Gateway {
           return local(setTags(config, root, item.asset_id, args.tags ?? []));
         const response = local({
           ...item,
+          provenance: await provenance(config, root, cfg, item.asset_id),
           tags: readTags(config, root, item.asset_id).get(item.asset_id) ?? [],
         });
         if (preview) response.content.push({ type: 'image', mimeType: 'image/jpeg', data: preview });
@@ -182,7 +190,7 @@ export class Gateway {
         return local(await validateRequest(root, cfg, action, args, config));
       }
       session = new Session(config, root, trace, cfg.history_days);
-      const runner = new Runner(session, cfg, this.options.network, upload?.files);
+      const runner = new Runner(session, cfg, this.options.network, upload?.files, 0, upload?.onDispatch);
       if (action) await runner.generate(action, args, signal);
       else await runner.resume(tool, args, signal, this.options.respectPollInterval);
     } catch (e) {
@@ -207,6 +215,7 @@ export class Gateway {
         return local(
           {
             valid: false,
+            ...(e instanceof LimitError ? e.quote : {}),
             submitted: false,
             error_code: e instanceof LimitError ? e.code : 'validation_failed',
             error_field: validating

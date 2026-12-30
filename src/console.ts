@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { testSubmission } from './console-image.js';
+import { quoteOptions, testSubmission } from './console-image.js';
 import {
   CONFIG_LIMIT,
   type Config,
@@ -15,6 +15,7 @@ import {
   outputFor,
   parseConfig,
   readConfigText,
+  resolveModel,
 } from './core/config.js';
 import { publishWithSecret } from './core/credentials.js';
 import { fail, IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from './core/errors.js';
@@ -22,14 +23,17 @@ import { discard, outputFolder, workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
 import { assetReference, mediaName } from './media/catalog.js';
 import { inspectFile, inspectImage } from './media/files.js';
+import { effectiveDuration } from './providers/adapter.js';
 import { modelLookup, providerModels } from './providers/models.js';
 import { presetConfig, presets } from './providers/presets.js';
 import { readTags, taskSnapshot } from './tasks/directory.js';
-import { spending } from './tasks/limits.js';
-import { discover, snapshots } from './tasks/session.js';
-import { readStore } from './tasks/store.js';
+import { balances, LimitError, quoteRequest } from './tasks/limits.js';
+import { historyWithAssets, provenance } from './tasks/provenance.js';
+import { discover } from './tasks/session.js';
+import { readStore, TaskStore, taskPath } from './tasks/store.js';
+import { activeRequests, submissionStatus } from './tasks/submissions.js';
+import { inputs } from './tools.js';
 
-const assets = join(import.meta.dirname, 'web');
 const revision = (text: string) => createHash('sha256').update(text).digest('hex');
 class Conflict extends Error {}
 
@@ -49,6 +53,8 @@ async function state(root: string, path: string) {
     revision: revision(text),
     version: VERSION,
     credential_input: true,
+    request_scope: revision(JSON.stringify([path, root])),
+    active_requests: activeRequests(path, root),
   };
   if (!text)
     return {
@@ -74,8 +80,8 @@ async function state(root: string, path: string) {
     models: info.models,
     receipts: tasks.map((task) => task.task_id).reverse(),
     tasks,
-    usage: cfg.budget ? readStore(path, (store) => spending(store)) : undefined,
-    history: snapshots(path, root, true, 100, cfg.history_days),
+    usage: cfg.budget ? readStore(path, (store) => balances(cfg.budget, store)) : undefined,
+    history: await historyWithAssets(path, root, cfg, 100),
   };
 }
 const writeInput = z.strictObject({
@@ -161,6 +167,14 @@ async function update(req: IncomingMessage, path: string) {
       requireThat(Object.hasOwn(cfg.profiles, key.profile) && profile, '找不到密钥对应的接口。');
       await publishWithSecret(key.profile, profile, key.secret, publish);
     } else await publish();
+    if (!cfg.history_days && existsSync(taskPath(path))) {
+      const store = new TaskStore(path);
+      try {
+        store.pruneHistory(0);
+      } finally {
+        store.close();
+      }
+    }
   } finally {
     await discard(tmp);
     await discard(backup);
@@ -192,13 +206,19 @@ async function gallery(root: string, cfg: Config, config: string) {
           path,
           bytes: info.size,
           modified: info.mtimeMs,
+          asset_id: assetReference(root, path, kind).asset_id,
           tags: tags.get(assetReference(root, path, kind).asset_id) ?? [],
         });
     }
   }
   return items.sort((a, b) => b.modified - a.modified).slice(0, 120);
 }
-export async function consoleServer(project: string, port = 0, path = configPath()) {
+export async function consoleServer(
+  project: string,
+  port = 0,
+  path = configPath(),
+  assets = join(import.meta.dirname, 'web'),
+) {
   requireThat(
     project && Number.isInteger(port) && port >= 0 && port < 65536,
     'Provide --root and a valid port.',
@@ -244,13 +264,50 @@ export async function consoleServer(project: string, port = 0, path = configPath
       const given = Buffer.from(req.headers.authorization ?? '');
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return respond(401);
       if (route === '/api/state' && req.method === 'GET') return respond(200, await state(root, path));
+      if (route === '/api/provenance' && req.method === 'POST') {
+        const result = z
+          .strictObject({ asset_id: inputs.media_get_asset.shape.asset_id })
+          .safeParse(await consoleInput(req, 2048));
+        requireThat(result.success, '素材 ID 无效。');
+        return respond(200, await provenance(path, root, await loadConfig(path), result.data.asset_id));
+      }
+      if (route === '/api/quote' && req.method === 'POST') {
+        const raw = await source(path);
+        if (!raw || req.headers['if-match'] !== revision(raw)) throw new Conflict();
+        const cfg = parseConfig(JSON.parse(raw.replace(/^\uFEFF/, '')));
+        const input = quoteOptions.safeParse(await consoleInput(req, 4096));
+        requireThat(input.success, '请核对接口和模型。');
+        const a = input.data;
+        const target = resolveModel(cfg, a.capability, a);
+        try {
+          return respond(
+            200,
+            quoteRequest(path, cfg, target, a.n ?? 1, effectiveDuration(target, a.duration)),
+          );
+        } catch (e) {
+          if (e instanceof LimitError)
+            return respond(200, { ...e.quote, error_code: e.code, error_field: e.field });
+          throw e;
+        }
+      }
+      if (route === '/api/submission' && req.method === 'POST') {
+        const query = z
+          .strictObject({ request_id: inputs.media_generate_image.shape.request_id.unwrap() })
+          .safeParse(await consoleInput(req, 1024));
+        requireThat(query.success, '请求 ID 无效。');
+        return respond(
+          200,
+          await submissionStatus(path, root, await loadConfig(path), query.data.request_id),
+        );
+      }
       if (route === '/api/presets' && req.method === 'GET')
         return respond(200, await presetConfig(presets.join(',')));
       if ((route === '/api/image-to-image' || route === '/api/test') && req.method === 'POST') {
         if (generating) return respond(409, { error: '已有测试请求正在处理，请等本次任务完成。' });
         generating = true;
         const stop = new AbortController();
-        res.once('close', () => stop.abort());
+        const disconnect = () => stop.abort();
+        res.once('close', disconnect);
         try {
           const text = await source(path);
           if (!text || req.headers['if-match'] !== revision(text)) throw new Conflict();
@@ -268,7 +325,15 @@ export async function consoleServer(project: string, port = 0, path = configPath
             tool,
             args,
             { config: path, roots, signal: stop.signal },
-            { settings, files },
+            // Once a confirmed POST can incur charges, finish it under the provider timeout
+            // even if the browser goes away. Other clients retain their cancellation semantics.
+            {
+              settings,
+              files,
+              onDispatch: () => {
+                res.off('close', disconnect);
+              },
+            },
           );
           if (!res.destroyed) respond(200, result.structuredContent);
         } finally {

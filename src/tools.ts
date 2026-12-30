@@ -140,7 +140,7 @@ export const inputs = {
       .record(z.string(), z.unknown())
       .describe('Exact generation tool arguments, including project_dir when required.'),
   }),
-  media_status: z.strictObject(project),
+  media_status: z.strictObject({ ...project, request_id: model.request_id }),
   media_list_models: z.strictObject({
     model: z.string().min(1).max(256).optional(),
     tag: z.string().trim().min(1).max(48).optional().describe('Exact tag from local model_settings.'),
@@ -218,11 +218,11 @@ const descriptions: Record<ToolName, string> = {
   media_list_assets:
     'List generated files in configured project output folders by filename (UTC timestamp descending). Filter by exact tag, kind, inclusive UTC publication dates or filename substring. Reuse image asset_id or relative_path only with upload permission.',
   media_get_asset:
-    'Inspect a published project asset by asset_id, including duration_seconds when available. Set preview=true to receive a small JPEG for images. Offline.',
+    'Inspect a published project asset by asset_id, including verified direct provenance, ordered input references and duration_seconds when available. Set preview=true to receive a small JPEG for images. Offline.',
   media_validate_request:
     'Check one generation tool and its arguments locally, including routing, credentials, reference images and configured cost per submission. No provider request, upload or output. Does not verify provider access.',
   media_status:
-    'Check local credentials, supported operations, project paths and pending receipts. Offline, no fees.',
+    'Check local credentials, supported operations, project paths and pending receipts. Supply the original request_id to check its submission, saved assets and next action without retrying. Offline, no fees.',
   media_list_models:
     'Discover local profiles, model enablement, tags, limits and custom params. Credentials and local settings do not verify remote availability. Only specify optional media settings supported by controls. No provider calls.',
   media_generate_image:
@@ -239,9 +239,9 @@ const descriptions: Record<ToolName, string> = {
   media_get_task:
     'Query a local task_id once. Downloads completed results into the same project. No repeat generation. Wait at least poll_after_seconds before querying again.',
   media_cancel_task:
-    'Request cancellation of an existing job only when explicitly authorized and configured. May not refund fees.',
+    'Request cancellation only when explicitly authorized and configured. Fees may apply. If pending, wait poll_after_seconds and check the same task or resume its original workflow with recover_only. Do not resubmit.',
   media_history:
-    'Read local submission counts and configured cost estimates for this project. Offline. Excludes prompts, provider IDs and secrets.',
+    'Read local submission counts, verified output asset IDs and configured cost estimates for this project. Offline. Excludes prompts, provider IDs and secrets.',
 };
 export const generationTools: Partial<Record<ToolName, Action>> = {
   media_generate_image: 'image',

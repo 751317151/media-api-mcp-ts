@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { Config, Target } from '../core/config.js';
 import { Problem, requireThat } from '../core/errors.js';
 import { controlsFor } from '../providers/adapter.js';
-import { alive, type TaskStore } from './store.js';
+import { alive, readStore, type TaskStore } from './store.js';
 
 export class LimitError extends Problem {
+  quote?: Record<string, unknown>;
   constructor(
     readonly code: 'budget_exceeded' | 'profile_busy' | 'price_unknown',
     message: string,
@@ -34,6 +35,39 @@ export function toMicros(price: number) {
   const rounded = Math.round(price * unit);
   return rounded / unit < price ? rounded + 1 : rounded;
 }
+export function priceSource(t: Target) {
+  return t.settings?.cost_usd !== undefined
+    ? 'model'
+    : t.op.cost_usd !== undefined
+      ? 'operation'
+      : 'unknown';
+}
+export function balances(b: Config['budget'], store?: TaskStore, now = Date.now()) {
+  const usage = spending(store, now);
+  const remaining = (cap: number | undefined, used: number) =>
+    cap === undefined ? null : Math.max(0, Math.round(cap * unit) - Math.round(used * unit)) / unit;
+  return {
+    ...usage,
+    daily_remaining_usd: remaining(b?.daily_usd, usage.daily_used_usd),
+    monthly_remaining_usd: remaining(b?.monthly_usd, usage.monthly_used_usd),
+  };
+}
+export function quoteRequest(config: string, cfg: Config, t: Target, count: number, duration: unknown) {
+  const estimate = { estimated_usd: t.op.cost_usd ?? null, price_source: priceSource(t) };
+  if (!cfg.budget) return estimate;
+  return readStore(config, (store) => {
+    const now = Date.now();
+    const usage = balances(cfg.budget, store, now);
+    const quote = { ...estimate, budget: { ...cfg.budget, ...usage } };
+    try {
+      checkLimits(cfg, t, count, duration, store, now, 0, usage);
+      return quote;
+    } catch (e) {
+      if (e instanceof LimitError) e.quote = quote;
+      throw e;
+    }
+  });
+}
 export function checkLimits(
   cfg: Config,
   t: Target,
@@ -42,6 +76,7 @@ export function checkLimits(
   store?: TaskStore,
   now = Date.now(),
   otherStepMicros = 0,
+  snapshot?: ReturnType<typeof spending>,
 ) {
   const b = cfg.budget;
   if (!b) return;
@@ -64,7 +99,7 @@ export function checkLimits(
       'price_unknown',
       'Set a price before using a monetary budget. No submission made.',
     );
-  const usage = spending(store, now);
+  const usage = snapshot ?? spending(store, now);
   const micros = toMicros(price);
   for (const [key, used] of [
     ['per_request_usd', 0],

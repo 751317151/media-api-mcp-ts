@@ -1,11 +1,12 @@
 import { open, readFile, stat } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import sharp from 'sharp';
 import type { Medium } from '../core/config.js';
 import { fail, IMAGE_LIMIT, Problem, requireThat } from '../core/errors.js';
 import { inputPath } from '../core/workspace.js';
 import type { FileInput } from '../providers/adapter.js';
-
 import { flacDuration, movieDuration, wavDuration } from './duration.js';
+import { assetReference, mediaName, versionOf } from './identity.js';
 
 export interface FileInfo {
   duration_seconds?: number;
@@ -63,7 +64,7 @@ export async function inspectImage(data: Buffer, preview = false): Promise<FileI
     fail('Invalid image. Expected a complete PNG, JPEG or WebP.');
   }
 }
-export async function readInputs(root: string, paths: string[]) {
+export async function readInputs(root: string, paths: string[], output?: string) {
   requireThat(paths.length >= 1 && paths.length <= 4, 'Pass one to four local project images.');
   let remaining = IMAGE_LIMIT;
   const files: FileInput[] = [];
@@ -71,13 +72,21 @@ export async function readInputs(root: string, paths: string[]) {
     const path = await inputPath(root, p);
     const file = await open(path, 'r');
     try {
-      const { size } = await file.stat();
+      const original = await file.stat();
+      const { size } = original;
       requireThat(size <= remaining, 'Combined inputs exceed 24 MiB.');
       const data = Buffer.alloc(size);
       const { bytesRead } = await file.read(data, 0, size, 0);
-      requireThat(bytesRead === size && (await file.stat()).size === size, 'Input changed while reading.');
+      requireThat(
+        bytesRead === size && versionOf(await file.stat()) === versionOf(original),
+        'Input changed while reading.',
+      );
       const { mime, extension } = await inspectImage(data);
-      files.push({ data, mime, extension });
+      const reference =
+        output && dirname(path) === join(root, output) && mediaName(basename(path), 'image')
+          ? { asset_id: assetReference(root, path, 'image').asset_id, version: versionOf(original) }
+          : undefined;
+      files.push({ data, mime, extension, reference });
       remaining -= size;
     } finally {
       await file.close();

@@ -210,7 +210,8 @@ describe('actual MCP protocol', () => {
     }
     await expect(httpServer(root, 0, 'weak')).rejects.toThrow();
   });
-  it('runs the packaged offline test over a child stdio process', async () => {
+  // Two cold stdio starts and a real polling interval can exceed 15s under parallel coverage.
+  it('runs the packaged offline test over a child stdio process', { timeout: 30000 }, async () => {
     const { config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);
     const report = await selfTest();

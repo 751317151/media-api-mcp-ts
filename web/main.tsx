@@ -18,9 +18,10 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import example from '../examples/multimedia.json';
-import { initialPage, legacyStudio, request } from './api.js';
+import { initialPage, legacyStudio, localRetryDelays, request } from './api.js';
 import { InterfaceTest, type Reference } from './image-studio.js';
 import { labels as capabilityLabels, type Document, type Op, type Profile } from './profile.js';
+import { SubmissionPanel, useSubmission } from './submission.js';
 import { VisualProfiles } from './visual.js';
 import './styles.css';
 import './profiles.css';
@@ -55,6 +56,7 @@ export type Model = {
   params?: Op['params'];
 };
 type HistoryRow = {
+  assets?: { asset_id: string; relative_path: string }[];
   id: string;
   created: number;
   profile: string;
@@ -63,6 +65,8 @@ type HistoryRow = {
   saved: number;
   requested: number;
   estimated_usd: number | null;
+  price_source?: string;
+  model?: string;
 };
 export type Save = (
   json: unknown,
@@ -72,6 +76,8 @@ export type Save = (
 ) => Promise<State>;
 export type State = {
   root: string;
+  request_scope: string;
+  active_requests: { id: string; phase: string; elapsed_ms: number }[];
   config_path: string;
   config: Document | null;
   credential_input?: boolean;
@@ -83,14 +89,23 @@ export type State = {
     resume_with: string;
     task_id: string;
     status: 'pending' | 'in_use' | 'download';
+    content_pending?: boolean;
     expires: number;
     progress: number | null;
     next_poll_at: number | null;
   }[];
-  usage?: { daily_used_usd: number; monthly_used_usd: number };
+  usage?: Usage;
   history: { items: HistoryRow[]; total: number; priced: number; estimated_usd: number };
 };
-type Item = { tags?: string[]; kind: Kind; name: string; path: string; bytes: number; modified: number };
+type Item = {
+  asset_id: string;
+  tags?: string[];
+  kind: Kind;
+  name: string;
+  path: string;
+  bytes: number;
+  modified: number;
+};
 type Page = 'overview' | 'config' | 'studio' | 'activity' | 'library';
 const labels: Record<string, string> = capabilityLabels;
 const statuses: Record<string, string> = {
@@ -111,11 +126,9 @@ const bands = [
   { key: 'video', label: '视频', icon: Video, ops: ['video', 'image_video'] },
   { key: 'audio', label: '音频', icon: Volume2, ops: ['speech', 'audio', 'music'] },
 ] as const;
-const usd = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 6,
-});
+
+import { price, source, type Usage, usd } from './pricing.js';
+
 const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 const editorDefault = JSON.stringify(example, null, 2);
 const rootName = (root: string) => root.split(/[/\\]/).filter(Boolean).at(-1) ?? root;
@@ -688,7 +701,9 @@ function Receipts({ tasks }: { tasks: State['tasks'] }) {
             <li key={task.task_id}>
               <div className="receipt-state">
                 <strong>
-                  {taskLabels[task.status]}
+                  {task.content_pending && task.status === 'pending'
+                    ? '已生成，待取件'
+                    : taskLabels[task.status]}
                   {task.progress != null && ` · ${task.progress}%`}
                 </strong>
                 {task.progress != null && (
@@ -765,7 +780,8 @@ function Activity({ data }: { data: State }) {
         </div>
         <div>
           <span>已定价提交估算</span>
-          <strong>{data.history.priced ? usd.format(data.history.estimated_usd) : '—'}</strong>
+          <strong>{data.history.priced ? price(data.history.estimated_usd) : '未知'}</strong>
+          <small>未知 {data.history.total - data.history.priced} 笔</small>
         </div>
       </div>
       {budget && data.usage && (
@@ -787,6 +803,9 @@ function Activity({ data }: { data: State }) {
                 {usd.format(data.usage.daily_used_usd)} /{' '}
                 {budget.daily_usd == null ? '—' : usd.format(budget.daily_usd)}
               </strong>
+              {data.usage.daily_remaining_usd != null && (
+                <small>剩余 {usd.format(data.usage.daily_remaining_usd)}</small>
+              )}
             </div>
             <div>
               <span>本月预估 / 上限</span>
@@ -794,6 +813,9 @@ function Activity({ data }: { data: State }) {
                 {usd.format(data.usage.monthly_used_usd)} /{' '}
                 {budget.monthly_usd == null ? '—' : usd.format(budget.monthly_usd)}
               </strong>
+              {data.usage.monthly_remaining_usd != null && (
+                <small>剩余 {usd.format(data.usage.monthly_remaining_usd)}</small>
+              )}
             </div>
           </div>
         </section>
@@ -828,8 +850,23 @@ function Activity({ data }: { data: State }) {
                     <td>{statuses[row.status] ?? row.status}</td>
                     <td>
                       {row.saved} / {row.requested}
+                      {!!row.assets?.length && (
+                        <details>
+                          <summary>结果文件</summary>
+                          {row.assets.map((a) => (
+                            <p key={a.asset_id} className="asset-source">
+                              {a.relative_path}
+                              <br />
+                              <code>{a.asset_id}</code>
+                            </p>
+                          ))}
+                        </details>
+                      )}
                     </td>
-                    <td>{row.estimated_usd == null ? '—' : usd.format(row.estimated_usd)}</td>
+                    <td>
+                      {price(row.estimated_usd)}
+                      <span className="quiet">{source(row.price_source)}</span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -840,6 +877,66 @@ function Activity({ data }: { data: State }) {
         )}
       </section>
     </>
+  );
+}
+function AssetSource({ id }: { id: string }) {
+  const [info, setInfo] = useState<{
+    status: string;
+    model?: string;
+    profile?: string;
+    capability?: string;
+    history_id?: string;
+    inputs?: { position: number; type: string; asset_id?: string; relative_path?: string }[];
+  }>();
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void request('/api/provenance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asset_id: id }),
+      signal: ctrl.signal,
+    })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!ctrl.signal.aborted) setInfo(res);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setInfo({ status: 'unknown' });
+      });
+    return () => ctrl.abort();
+  }, [id]);
+  if (!info) return <p>正在核对来源…</p>;
+  if (info.status !== 'known') return <p>来源未知</p>;
+  return (
+    <section className="asset-source" aria-label="生成来源">
+      <strong>生成来源</strong>
+      <p>
+        {info.profile} · {labels[info.capability ?? '']} · {info.model || '默认模型'}
+      </p>
+      <small>提交记录 {info.history_id}</small>
+      {!!info.inputs?.length && (
+        <>
+          <p>按提交顺序排列的参考素材</p>
+          <ol>
+            {info.inputs.map((input) => (
+              <li key={input.position}>
+                {input.type === 'external' ? (
+                  '外部上传'
+                ) : input.type === 'unavailable' ? (
+                  '素材已变化或不可用'
+                ) : (
+                  <>
+                    {input.relative_path}
+                    <br />
+                    <code>{input.asset_id}</code>
+                  </>
+                )}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+    </section>
   );
 }
 function Library({ onUse }: { onUse: (item: Item, revision: string) => void }) {
@@ -989,6 +1086,7 @@ function Library({ onUse }: { onUse: (item: Item, revision: string) => void }) {
             <p className="config-path">
               <code>{selected.path}</code>
             </p>
+            <AssetSource key={selected.asset_id} id={selected.asset_id} />
             {selected.kind === 'image' && preview && imageRevision && (
               <button
                 type="button"
@@ -1015,7 +1113,32 @@ function App() {
   const [refresh, setRefresh] = useState(0);
   const [testAction, setTestAction] = useState(legacyStudio ? 'image_to_image' : '');
   const [references, setReferences] = useState<Reference[]>([]);
+  const submission = useSubmission(data, page === 'activity' || page === 'studio');
   const latestRead = useRef(0);
+  const readFailures = useRef(0);
+  // Refresh shared counters and receipt rows when another tab or MCP process finishes.
+  useEffect(() => {
+    if (busy) return;
+    const failures = readFailures.current;
+    if (data ? page !== 'activity' || !data.active_requests.length : !failures) return;
+    const refreshState = () => {
+      if (!document.hidden) setRefresh((n) => n + 1);
+    };
+    const update = () => {
+      if (document.hidden) return;
+      readFailures.current = 0;
+      refreshState();
+    };
+    const delay = failures ? localRetryDelays[failures - 1] : 2500;
+    const timer = delay === undefined ? undefined : window.setTimeout(refreshState, delay);
+    document.addEventListener('visibilitychange', update);
+    window.addEventListener('online', update);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+      window.removeEventListener('online', update);
+    };
+  }, [page, data, busy]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh rereads the workspace on demand.
   useEffect(() => {
     const abort = new AbortController();
@@ -1025,10 +1148,16 @@ function App() {
     void request('/api/state', { signal: abort.signal })
       .then((r) => r.json())
       .then((next) => {
-        if (!abort.signal.aborted && latestRead.current === readId) setData(next);
+        if (!abort.signal.aborted && latestRead.current === readId) {
+          readFailures.current = 0;
+          setData(next);
+        }
       })
       .catch((e) => {
-        if (!abort.signal.aborted && latestRead.current === readId) setError(e.message);
+        if (!abort.signal.aborted && latestRead.current === readId) {
+          readFailures.current++;
+          setError(e.message);
+        }
       })
       .finally(() => {
         if (!abort.signal.aborted) setBusy(false);
@@ -1043,6 +1172,7 @@ function App() {
     });
     const next = await r.json();
     latestRead.current++;
+    readFailures.current = 0;
     setError('');
     setData(next);
     return next as State;
@@ -1092,7 +1222,11 @@ function App() {
             aria-label="刷新工作区"
             className="secondary refresh"
             disabled={busy}
-            onClick={() => setRefresh((x) => x + 1)}
+            onClick={() => {
+              readFailures.current = 0;
+              submission.refresh();
+              setRefresh((x) => x + 1);
+            }}
           >
             {busy ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}
             <span>刷新</span>
@@ -1114,18 +1248,24 @@ function App() {
           </div>
         )}
         {data && (
-          <div hidden={page !== 'studio'}>
-            <InterfaceTest
-              action={testAction}
-              setAction={setTestAction}
-              data={data}
-              references={references}
-              setReferences={setReferences}
-              onLibrary={() => setPage('library')}
-              onConfig={() => setPage('config')}
-              onFinish={() => setRefresh((x) => x + 1)}
-            />
-          </div>
+          <>
+            {(page === 'activity' || page === 'studio') && (
+              <SubmissionPanel tracking={submission} activity={page === 'activity'} />
+            )}
+            <div hidden={page !== 'studio'}>
+              <InterfaceTest
+                tracking={submission}
+                action={testAction}
+                setAction={setTestAction}
+                data={data}
+                references={references}
+                setReferences={setReferences}
+                onLibrary={() => setPage('library')}
+                onConfig={() => setPage('config')}
+                onFinish={() => setRefresh((x) => x + 1)}
+              />
+            </div>
+          </>
         )}
         {data ? (
           page === 'overview' ? (

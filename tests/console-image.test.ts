@@ -1,8 +1,9 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { consoleServer } from '../src/console.js';
+import { Gateway } from '../src/gateway.js';
 import { makePng, sandbox, wav } from './support.js';
 
 async function studio(single = false) {
@@ -115,8 +116,19 @@ async function studio(single = false) {
     config,
     form,
     request,
-    test: (body: FormData) =>
-      fetch(`${origin}/api/test`, { method: 'POST', headers: { ...headers, 'If-Match': revision }, body }),
+    test: (body: FormData, signal?: AbortSignal) =>
+      fetch(`${origin}/api/test`, {
+        method: 'POST',
+        headers: { ...headers, 'If-Match': revision },
+        body,
+        signal,
+      }),
+    lookup: (request_id: string, auth = headers.Authorization) =>
+      fetch(`${origin}/api/submission`, {
+        method: 'POST',
+        headers: { ...headers, Authorization: auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id }),
+      }),
     calls,
     state,
     selected,
@@ -126,6 +138,92 @@ async function studio(single = false) {
 }
 
 describe('confirmed console image generation', () => {
+  it('aborts before dispatch when the console disconnects while preparing', async () => {
+    const { form, test, calls, state, release } = await studio();
+    const ready = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const original = Gateway.prototype.call;
+    const spy = vi.spyOn(Gateway.prototype, 'call').mockImplementationOnce(async function (
+      this: Gateway,
+      name,
+      input,
+      ctx,
+      upload,
+    ) {
+      const signal = ctx?.signal;
+      if (!signal) throw Error('Missing disconnect signal');
+      const aborted = new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      ready.resolve();
+      await aborted;
+      try {
+        return await original.call(this, name, input, ctx, upload);
+      } finally {
+        done.resolve();
+      }
+    });
+    try {
+      release();
+      const stop = new AbortController();
+      const response = test(form({ request_id: 'before-dispatch' }), stop.signal).catch(() => null);
+      await ready.promise;
+      stop.abort();
+      expect(await response).toBeNull();
+      await done.promise;
+      expect(calls).toHaveLength(0);
+      expect((await state()).history.total).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('continues one confirmed upload after the page disconnects and exposes only local status', async () => {
+    const { form, test, lookup, started, release, calls, selected, dir, name, input, output, state } =
+      await studio();
+    const request_id = 'PRIVATE_BROWSER_IDENTIFIER';
+    const body = () => form({ request_id }, [selected]);
+    const stop = new AbortController();
+    expect((await lookup(request_id, 'invalid')).status).toBe(401);
+    expect((await lookup('bad')).status).toBe(400);
+    const pending = test(body(), stop.signal).then(
+      (r) => r.status,
+      () => 0,
+    );
+    await Promise.race([
+      started,
+      pending.then((status) => {
+        throw Error(`Unexpected early response ${status}`);
+      }),
+    ]);
+    try {
+      const status = await (await lookup(request_id)).json();
+      expect(status).toMatchObject({ phase: 'waiting', next_action: 'wait', receipts: [], assets: [] });
+      expect((await state()).active_requests).toMatchObject([{ phase: 'waiting' }]);
+      expect(JSON.stringify(status)).not.toContain('PRIVATE_');
+      stop.abort();
+      expect(await pending).toBe(0);
+      expect((await (await lookup(request_id)).json()).phase).toBe('waiting');
+    } finally {
+      release();
+    }
+    const lookupStatus = async () => await (await lookup(request_id)).json();
+    await expect.poll(async () => (await lookupStatus()).phase).toBe('completed');
+    const result = await lookupStatus();
+    expect(result.assets).toHaveLength(1);
+    expect(await readFile(join(dir, result.assets[0].relative_path.split('/').at(-1)))).toEqual(output);
+    expect(await readFile(join(dir, name))).toEqual(input);
+    expect((await state()).active_requests).toEqual([]);
+    expect(await (await test(body())).json()).toMatchObject({
+      error_code: 'duplicate_request',
+      submitted: false,
+    });
+    expect(await (await test(form({ request_id, prompt: 'changed' }))).json()).toMatchObject({
+      error_code: 'request_id_conflict',
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body.toString()).not.toContain(request_id);
+    expect(await readdir(dir)).toHaveLength(2);
+  });
   it('combines library and browser originals, blocks an overlapping submission and saves only results', async () => {
     const { form, request, calls, selected, input, output, dir, name, state, started, release, root } =
       await studio();

@@ -3,6 +3,7 @@ import { namesIn } from '../core/capabilities.js';
 import {
   actions,
   type Config,
+  loadConfig,
   maxInputImages,
   medium,
   modelsFor,
@@ -13,12 +14,13 @@ import {
 } from '../core/config.js';
 import { authHeaders } from '../core/credentials.js';
 import { fail, IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from '../core/errors.js';
-import type { Trace } from '../core/trace.js';
+import type { Saved, Trace } from '../core/trace.js';
 import { type Context, outputFolder, workspace } from '../core/workspace.js';
-import { controlsFor, endpoint } from '../providers/adapter.js';
+import { controlsFor, endpoint, type FileInput } from '../providers/adapter.js';
 import type { Arguments } from '../tools.js';
-import { spending } from './limits.js';
+import { balances, priceSource } from './limits.js';
 import { type Claim, type Receipt, readStore, TaskStore, taskPath } from './store.js';
+import { finishRun, recordOutput, startRun, submissionStatus, updateStage } from './submissions.js';
 
 export function mediaLimit(t: Target) {
   const kind = medium(t.action);
@@ -129,13 +131,15 @@ export async function status(cfg: Config, config: string, args: Arguments, ctx: 
     if (!configured && name === cfg.default) error = true;
   }
   const info: Record<string, unknown> = { version: VERSION, default: cfg.default, profiles };
-  if (cfg.budget) info.budget = { ...cfg.budget, ...readStore(config, (store) => spending(store)) };
+  if (cfg.budget)
+    info.budget = { ...cfg.budget, ...readStore(config, (store) => balances(cfg.budget, store)) };
   try {
     const root = await workspace(args.project_dir, ctx);
     const output = await outputFolder(root, cfg.output, false);
     const video = await outputFolder(root, cfg.outputs.video, false);
     const audio = await outputFolder(root, cfg.outputs.audio, false);
     Object.assign(info, { output, outputs: { image: output, video, audio } }, snapshots(config, root));
+    if (args.request_id) info.submission = await submissionStatus(config, root, cfg, args.request_id);
   } catch (e) {
     info.workspace_error = safeError(e);
     error = true;
@@ -178,8 +182,12 @@ export class Session {
   readonly store?: TaskStore;
   history?: string;
   private submissionKey?: string;
+  private run?: string;
+  private position?: number;
+  private readonly epoch?: number;
+  private closed = false;
   constructor(
-    config: string,
+    private readonly config: string,
     root: string,
     trace: Trace,
     days: number,
@@ -190,15 +198,17 @@ export class Session {
     this.historyDays = days;
     try {
       this.store = new TaskStore(config);
-      this.store.sweep(days);
+      this.epoch = this.store.sweep(days);
     } catch {
       trace.warn('Local task storage unavailable. Interrupted work may not be recoverable.');
     }
   }
-  reserve(requestId: string, digest: string) {
+  reserve(requestId: string, digest: string, count: number, timeout: number) {
     requireThat(this.store, 'Local storage unavailable. Cannot protect request_id. No submission made.');
     const claim = this.store.reserve(this.root, requestId, digest);
     if (claim.key) {
+      const days = this.epoch === this.store.historyEpoch() ? this.historyDays : 0;
+      this.run = startRun(this.store, this.root, claim.key, count, timeout, days);
       this.submissionKey = claim.key;
       return claim.providerKey;
     }
@@ -212,33 +222,117 @@ export class Session {
       'Duplicate request_id. No new submission. Check media_status, media_history and existing files before proceeding.',
     );
   }
-  log(t: Target, count: number) {
+  stage(phase: 'waiting' | 'downloading' | 'saving') {
+    if (!this.store || !this.run || !this.submissionKey) return;
     try {
-      this.history = this.store?.record(
-        this.root,
-        { profile: t.name, action: t.action, count, status: 'pending', cost: t.op.cost_usd },
-        this.historyDays,
-      );
+      updateStage(this.store, this.run, phase);
+    } catch (error) {
+      if (phase === 'waiting') throw error;
+      this.trace.warn('Could not update local request status. Check project assets.');
+    }
+  }
+  private async retention() {
+    if (!this.historyDays || this.epoch === undefined) return 0;
+    try {
+      const current = await loadConfig(this.config);
+      if (!current.history_days && this.store?.historyEpoch() === this.epoch) this.store.pruneHistory(0);
+      return Math.min(this.historyDays, current.history_days);
+    } catch {
+      this.trace.warn('Could not verify history settings. Skipping local history.');
+      return 0;
+    }
+  }
+  async published(file: Saved, index: number, modified: number, version: string) {
+    if (!this.run || !this.store) return;
+    try {
+      const days = await this.retention();
+      recordOutput(this.store, this.run, this.position ?? index, file, modified, days, version);
+    } catch {
+      this.trace.warn('File saved, but request tracking failed. Check project assets. Do not resubmit.');
+    }
+  }
+  async log(t: Target, count: number, uploads: FileInput[]) {
+    try {
+      const store = this.store;
+      if (!store) return;
+      const days = await this.retention();
+      if (!days) return;
+      this.history = store.transaction(() => {
+        if (store.historyEpoch() !== this.epoch) return;
+        const key = store.record(
+          this.root,
+          {
+            profile: t.name,
+            action: t.action,
+            count,
+            status: 'pending',
+            cost: t.op.cost_usd,
+            source: priceSource(t),
+            model: t.model,
+          },
+          days,
+          this.run,
+        );
+        // Optional request IDs protect submissions. All retained history can track outputs.
+        if (!this.run)
+          store.db
+            .prepare(
+              "INSERT INTO request_runs(id,scope,created,deadline,phase,requested,keep_files) SELECT id,scope,created,created,'waiting',requested,1 FROM history WHERE id=?",
+            )
+            .run(key);
+        const insert = store.db.prepare(
+          'INSERT INTO history_inputs(run,position,asset,version) VALUES(?,?,?,?)',
+        );
+        for (const [i, { reference }] of uploads.entries())
+          insert.run(key, i + 1, reference?.asset_id ?? null, reference?.version ?? null);
+        return key;
+      });
+      this.run ??= this.history;
     } catch {
       this.trace.warn('Could not record local usage.');
     }
   }
-  async track(entry: Receipt, ttl: number) {
+  async track(entry: Receipt, ttl: number, position?: number, retryAt?: number) {
     if (!this.store) return;
     try {
-      const c = await this.store.begin(this.root, entry, ttl, this.step);
+      const c = await this.store.begin(this.root, entry, ttl, this.step, this.run, position, retryAt);
       this.trace.receipts.add(c.code);
+      if (retryAt) this.trace.retryAt = Math.max(this.trace.retryAt ?? 0, retryAt);
       return c;
     } catch {
       this.trace.warn('Could not store a recovery receipt. If interrupted, check provider history.');
     }
   }
-  async take(code: string, cancel = false) {
+  async take(code: string, cancel = false, respectPollInterval = false) {
     requireThat(this.store, 'Local task storage unavailable.');
     const c = await this.store.claim(this.root, code, this.step, cancel);
     this.trace.receipts.add(code);
-    this.history = c.entry.history;
+    this.trace.contentPending = !!c.entry.contentReady;
+    if (cancel) {
+      requireThat(!c.entry.contentReady, 'Job already completed. Recover the existing result instead.');
+      requireThat(c.entry.kind !== 'download', 'A download receipt cannot cancel a provider job.');
+    }
+    // Recheck under exclusive ownership. An early lookup must not finish a run or rewrite history.
+    const wait = cancel ? 0 : this.store.retryAt(code, respectPollInterval) - Date.now();
+    if (wait > 0) {
+      this.trace.taskId = code;
+      this.trace.pollAfter = Math.ceil(wait / 1000);
+      this.trace.status = 'pending';
+      return;
+    }
     return c;
+  }
+  // Attach only after local checks, so a rejected resume cannot rewrite elapsed time.
+  beginRecovery(c: Claim) {
+    requireThat(this.store, 'Local task storage unavailable.');
+    this.history = c.entry.history;
+    const link = this.store.db
+      .prepare('SELECT run,position FROM request_receipts WHERE code=?')
+      .get(c.code);
+    if (link) {
+      this.run = String(link.run);
+      if (link.position != null) this.position = Number(link.position);
+    }
   }
   defer(c: Claim | undefined, until: number) {
     if (!c) return;
@@ -275,12 +369,20 @@ export class Session {
     }
   }
   close() {
-    if (!this.store) return;
+    if (!this.store || this.closed) return;
+    this.closed = true;
+    if (this.run) {
+      try {
+        finishRun(this.store, this.run, this.trace, !!this.submissionKey);
+      } catch {
+        this.trace.warn('Could not finish local request tracking. Check project assets.');
+      }
+    }
     if (this.submissionKey) {
       try {
         this.store.finishSubmission(
           this.submissionKey,
-          this.trace.status === 'failed' ? 'unconfirmed' : this.trace.status,
+          this.trace.status === 'failed' && !this.trace.providerFailed ? 'unconfirmed' : this.trace.status,
         );
       } catch {
         this.trace.warn('Could not update the original submission status. Check provider history.');

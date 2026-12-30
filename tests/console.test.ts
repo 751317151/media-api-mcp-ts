@@ -25,6 +25,64 @@ async function fixture() {
   return { ...paths, call, base, token };
 }
 describe('local operator console', () => {
+  it('clears retained history immediately when disabled without another submission', async () => {
+    const { config, root, call } = await fixture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    store.record(root, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
+    const before = await (await call('/api/state')).json();
+    expect(before.history.total).toBe(1);
+    const off = await call('/api/config', {
+      revision: before.revision,
+      config: { ...cfg, history_days: 0 },
+    });
+    expect(off.status).toBe(200);
+    expect(store.history(root, 10).total).toBe(0);
+    const on = await call('/api/config', { revision: (await off.json()).revision, config: cfg });
+    expect((await on.json()).history.total).toBe(0);
+  });
+  it('quotes effective durations including hidden controls and defaults without contacting providers', async () => {
+    const { config, call, base, token } = await fixture();
+    const profile = {
+      base_url: 'https://example.org/v1',
+      model: 'demo',
+      auth: { type: 'none' },
+      videos: { duration: 3, generate: { path: 'movie', body: { message: '{{prompt}}' } } },
+      audio: { generate: { path: 'sound' }, speech: { path: 'speech' }, music: { path: 'music' } },
+    };
+    await writeFile(
+      config,
+      JSON.stringify({
+        version: 2,
+        default: 'studio',
+        profiles: { studio: profile },
+        budget: { max_duration_seconds: 4 },
+      }),
+    );
+    const { revision } = await (await call('/api/state')).json();
+    async function quote(capability: string, duration?: number) {
+      const response = await fetch(`${base}/api/quote`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'If-Match': revision,
+        },
+        body: JSON.stringify({ profile: 'studio', model: 'demo', capability, duration }),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    }
+    for (const capability of ['video', 'audio', 'music'])
+      expect(await quote(capability)).toMatchObject({
+        error_code: 'budget_exceeded',
+        error_field: 'duration',
+      });
+    expect(await quote('audio', 4)).not.toHaveProperty('error_code');
+    expect(await quote('speech')).not.toHaveProperty('error_code');
+  });
   it('keeps the correct recovery tool for older receipts past the first 100 tasks', async () => {
     const { root, config, call } = await fixture();
     await writeFile(config, JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none')));

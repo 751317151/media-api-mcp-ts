@@ -11,6 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { chromium } from 'playwright-core';
 import sharp from 'sharp';
+import { build } from 'vite';
 import { consoleServer } from '../dist/console.js';
 import { TaskStore } from '../dist/tasks/store.js';
 
@@ -37,6 +38,8 @@ process.env.MEDIA_UI_MOCK_ONLY = dummy;
 process.env.MEDIA_API_TASK_KEY = randomBytes(32).toString('base64');
 let catalogMode = 'normal';
 const pendingModels = Promise.withResolvers();
+const slowUpload = Promise.withResolvers();
+const finishUpload = Promise.withResolvers();
 const provider = createServer(async (req, res) => {
   calls.push(`${req.method} ${req.url}`);
   if (req.headers['x-ui-test'] !== dummy) return res.writeHead(403).end();
@@ -73,6 +76,10 @@ const provider = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/v1/variations') {
     const body = JSON.parse(Buffer.concat(chunks).toString());
     variations.push(body);
+    if (body.prompt === 'slow upload') {
+      slowUpload.resolve();
+      await finishUpload.promise;
+    }
     if (body.prompt === 'mock timeout') return res.writeHead(524).end('private-error');
     const png = await readFile(join(root, 'art_source', 'images', referenceName));
     if (body.model !== 'image-photo-v3' || !body.sources?.length) return res.writeHead(422).end();
@@ -87,12 +94,15 @@ const provider = createServer(async (req, res) => {
 let browser;
 let mock;
 try {
+  // Packaging may rebuild dist/web while the browser is still using this bundle.
+  const assets = join(base, 'web');
+  await build({ build: { outDir: assets }, logLevel: 'error' });
   await mkdir(root);
   await new Promise((resolve, reject) => {
     provider.once('error', reject);
     provider.listen(0, '127.0.0.1', resolve);
   });
-  mock = await consoleServer(root, 0, config);
+  mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
   const page = await browser.newPage({ viewport: { width: 1366, height: 940 } });
   page.setDefaultTimeout(7000);
@@ -350,6 +360,7 @@ try {
   await page.getByText(name, { exact: true }).click();
   const preview = page.getByRole('img', { name });
   await preview.waitFor();
+  await page.getByText('来源未知', { exact: true }).waitFor();
   await preview.evaluate((img) => img.decode());
   assert.equal(await preview.evaluate((img) => img.naturalWidth), 128);
   await button('关闭预览').click();
@@ -629,6 +640,7 @@ try {
   assert.ok((await confirm.innerText()).includes('0.75'));
   assert.ok((await confirm.innerText()).includes('保留第一张的构图'));
   assert.ok(await confirm.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  await confirm.getByText('价格未知，服务商仍可能收费。').waitFor();
   await capture('studio-confirm');
   await confirm.getByRole('button', { name: '取消' }).click();
   await confirm.waitFor({ state: 'hidden' });
@@ -673,6 +685,7 @@ try {
   await button('确认发送测试').click();
   const timeout = page.getByRole('alert').filter({ hasText: 'HTTP 524' });
   await timeout.waitFor();
+  await page.getByText('结果待核对', { exact: true }).waitFor();
   assert.match(await timeout.innerText(), /避免重复扣费/);
   assert.ok(!(await page.locator('body').innerText()).includes('private-error'));
   assert.deepEqual(variations.at(-1).sources, [pngUri]);
@@ -685,6 +698,7 @@ try {
   await capture('test-text');
   await button('检查并测试').click();
   await confirm.waitFor();
+  assert.match(await confirm.innerText(), /可能重复收费/);
   assert.ok(!(await confirm.innerText()).includes('原图'));
   await button('确认发送测试').click();
   await generated.waitFor({ timeout: 20000 });
@@ -692,6 +706,71 @@ try {
   await button('任务与用量').click();
   await page.locator('tbody tr').filter({ hasText: '图生图' }).nth(2).waitFor();
   assert.equal(await page.locator('tbody tr').filter({ hasText: '失败' }).count(), 1);
+  // Keep a real provider connection open while the console tab is reloaded.
+  await openStudio();
+  await field('选择本机参考图').setInputFiles(join(output, name));
+  await field('提示词').fill('slow upload');
+  await button('检查并测试').click();
+  await button('确认发送测试').click();
+  const running = page.getByRole('region', { name: '最近一次测试' });
+  await running.getByText('等待服务商', { exact: true }).waitFor();
+  await slowUpload.promise;
+  const confirmedCount = calls.length;
+  const requestId = await running.locator('code').first().innerText();
+  assert.match(requestId, /^[a-f0-9-]{36}$/);
+  assert.ok(!JSON.stringify(variations).includes(requestId));
+  // A restored tab may see a connection failure and then a missing local row.
+  // Exercise the studio without the activity page's independent workspace refresh.
+  await page.goto('about:blank');
+  let statusReads = 0;
+  const retryStatus = async (route) => {
+    assert.equal(route.request().postDataJSON().request_id, requestId);
+    statusReads++;
+    if (statusReads === 1) return route.abort('failed');
+    if (statusReads === 2)
+      return route.fulfill({ json: { phase: 'unknown', next_action: 'check_provider_history' } });
+    return route.continue();
+  };
+  await page.route('**/api/submission', retryStatus);
+  await page.route('**/api/state', (route) => route.abort('failed'), { times: 1 });
+  await page.goto(`${mock.url}/test`);
+  await running.getByText('等待服务商', { exact: true }).waitFor({ timeout: 12000 });
+  await page.unroute('**/api/submission', retryStatus);
+  assert.ok(statusReads >= 3);
+  assert.equal(calls.length, confirmedCount);
+  await page.reload();
+  await button('任务与用量').click();
+  await running.getByText('等待服务商', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await capture('slow-after-refresh');
+  await page.reload();
+  await button('任务与用量').click();
+  await running.getByText('等待服务商', { exact: true }).waitFor();
+  assert.equal(await running.locator('code').first().innerText(), requestId);
+  assert.ok(!page.url().includes(requestId));
+  // A failed activity refresh must not leave receipts and history stale after the panel recovers.
+  await page.route('**/api/state', (route) => route.abort('failed'), { times: 1 });
+  finishUpload.resolve();
+  await running.getByText('已保存', { exact: true }).waitFor();
+  assert.match(await running.innerText(), /\.png/);
+  assert.equal(calls.length, confirmedCount);
+  assert.equal(variations.filter((v) => v.prompt === 'slow upload').length, 1);
+  await capture('saved-after-refresh');
+  const savedName = (await running.innerText()).match(/\d{14}-[a-f0-9-]+\.png/)?.[0];
+  assert.ok(savedName);
+  await page.locator('table .asset-source').filter({ hasText: savedName }).first().waitFor({
+    state: 'attached',
+    timeout: 10000,
+  });
+  await button('项目素材').click();
+  await page.getByText(savedName, { exact: true }).click();
+  const sourcePanel = page.getByRole('region', { name: '生成来源' });
+  await sourcePanel.getByText('外部上传').waitFor();
+  assert.match(await sourcePanel.innerText(), /image-photo-v3/);
+  assert.ok(!(await sourcePanel.innerText()).includes('slow upload'));
+  await capture('asset-origin-mobile');
+  await button('关闭预览').click();
+  await page.setViewportSize({ width: 1290, height: 900 });
   await button('能力总览').click();
   await page
     .locator('tbody tr')
@@ -702,7 +781,13 @@ try {
   overrides.budget = { daily_usd: 2, monthly_usd: 20 };
   const bridge = overrides.profiles.form_bridge;
   bridge.images.generate.model_settings = [
-    { model: 'alternative-a', size: '768x512', sizes: ['512x512', '768x512'], tags: ['插画预设'] },
+    {
+      model: 'alternative-a',
+      cost_usd: 0,
+      size: '768x512',
+      sizes: ['512x512', '768x512'],
+      tags: ['插画预设'],
+    },
     { model: 'alternative-b', enabled: false },
   ];
   bridge.audio = {
@@ -737,6 +822,10 @@ try {
       if (i === 0) {
         workflowCode = job.code;
         store.progress(job.code, 10, 42);
+      } else if (i === 2) {
+        store.progress(job.code, 10, 65);
+        job.entry.contentReady = true;
+        await store.update(job);
       }
       store.release(job);
     }
@@ -758,6 +847,16 @@ try {
   assert.ok(await button('检查并测试').isDisabled());
   await pickModel('alternative-a');
   assert.equal(await field('输出尺寸').inputValue(), '768x512');
+  await button('检查并测试').click();
+  await confirm.getByText('每次提交估价 $0.00').waitFor();
+  assert.match(await confirm.innerText(), /今日剩余 \$2.00/);
+  assert.ok(await button('确认发送测试').isEnabled());
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await pickModel('bridge-test');
+  await button('检查并测试').click();
+  await confirm.getByText('已启用金额上限，请先配置价格。').waitFor();
+  assert.ok(await button('确认发送测试').isDisabled());
+  await confirm.getByRole('button', { name: '取消' }).click();
   await field('测试能力').selectOption('speech');
   await pickModel('speaker');
   assert.equal(await field('音色').inputValue(), 'tenor');
@@ -789,6 +888,8 @@ try {
   await capture('workflow-mobile');
   await field('筛选任务').selectOption('pending');
   assert.equal(await taskRows.count(), 10);
+  assert.match(await receipts.innerText(), /已生成，待取件/);
+  assert.doesNotMatch(await receipts.innerText(), /65%/);
   await field('筛选任务').selectOption('all');
   await page.setViewportSize({ width: 1290, height: 900 });
   await capture('budget');
@@ -839,9 +940,10 @@ try {
   assert.equal(calls.length, before);
   assert.deepEqual(errors, []);
   console.log(
-    'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | model selection | routing + polling | local mock | configuration and conflicts | desktop + mobile',
+    'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | single upload across reloads | model selection | routing + polling | local mock | configuration and conflicts | desktop + mobile',
   );
 } finally {
+  finishUpload.resolve();
   provider.closeAllConnections();
   provider.close();
   await browser?.close();

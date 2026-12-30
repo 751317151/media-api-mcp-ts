@@ -107,6 +107,10 @@ Agent → MCP 工具参数校验 → 项目目录与可写性检查
 
 仅任务和结果 GET、素材下载对 HTTP 408、429、500、502、503、504、524 做有限退避。连续失败最多补试两次，基础等待 150、300 毫秒。若有 `Retry-After`，按两者较长的时间等待，超过 5 秒或无法解析时停止本次自动重试。下载取得进展时仍支持 Range 断点续传。总超时和取消信号始终有效。生成与取消请求均不自动重发，结果不明时先查回执和服务商记录。
 
+异步提交成功时，任务号和等待截止时间一起写入回执。后续轮询或取消收到成功响应头时即记录等待时间，即使 JSON 读取中断也保留。任务未完成且服务商要求继续等待超过 5 秒时，已有回执的调用会返回 `pending` 和 `poll_after_seconds`，包括 `wait:true`。
+
+取消接口返回 HTTP 202、空的 HTTP 200 或 `cancelling` 时保留回执。后台进程从收到取消响应时重新计算轮询间隔，并遵守已有的更长等待期限。HTTP 204、明确的 `cancelled` 或 `canceled` 状态、无状态时对应的布尔值为 true 可确认取消。请在 `poll.failed` 中列出服务商实际使用的取消状态。轮询命中其他失败状态时返回 `provider_failed` 和 `check_provider_history`。工作流只用原计划恢复，设置 `recover_only:true` 可避免执行新步骤。
+
 收到有效的 `Retry-After` 秒数或 HTTP 日期时，服务会在等待前把截止时间写入本次查询或下载的回执。中途断开、重启或换另一个进程恢复时仍须等到该时间。普通任务失败时查看 `retry_after_seconds`，工作流和提前恢复的任务查看 `poll_after_seconds`。用 `media_list_tasks` 查看 `next_poll_at` 和 `expires`，两者均为 Unix 毫秒。等待不会延长回执有效期。
 
 `headers` 只允许固定的 `X-Runway-Version`、`X-API-Version` 和 `Prefer`，用于非敏感协议选项。认证必须单独配置。出站 API 请求禁止重定向，素材下载独立建立连接，不携带上述头和 Cookie。
@@ -186,7 +190,10 @@ Agent → MCP 工具参数校验 → 项目目录与可写性检查
 
 - `result.url` 与 `result.base64` 默认是 `data.*.url` 与 `data.*.b64_json`。路径支持点分字段名、从 0 开始的数组索引、`*` 展开数组和末端数组。空串禁用对应映射。同一位置优先处理内联值，数据无效时才尝试备用链接。两种表示必须按相同顺序和层级排列。同步接口可直接返回媒体 MIME 或 `application/octet-stream`。
 - `poll.path` 必须出现一次 `{id}`，例如 `tasks/{id}` 或 `get_result?id={id}`。普通轮询仅访问配置的基础地址。`id` 指向提交响应的任务号，`state` 指向轮询响应的状态。默认成功值为 `succeeded` 和 `completed`。`ready` 与 `failed` 不得重合。其他非空状态视为等待中。`progress_scale` 为 `fraction` 时将 0 到 1 的进度转换为百分比。
-- 若成功后还需一次同源认证 GET，可提供 `poll.content_path`，例如 `tasks/{id}/content`。该地址可直接返回二进制。若供应商支持真正的任务取消，配置 `poll.cancel`，例如 `{"path":"jobs/{id}/cancel","method":"POST"}`。取消仅在 Agent 显式调用 `media_cancel_task` 时进行，支持 POST 或 DELETE。请先确认对应接口不会误删成品。
+- 若任务完成后还需同源认证 GET，可提供 `poll.content_path`，例如 `tasks/{id}/content`。该地址可直接返回二进制。状态接口确认完成后，原回执记录取件阶段。没有等待要求时立即下载。设置 `wait:true` 时，服务商要求的短等待（最多 5 秒）可在本次调用内完成。
+- 如果状态接口确认完成但要求延后取件，且本次调用返回 `pending`，或结果接口返回 HTTP 202，则按 `Retry-After` 与 `poll.interval` 中较长的时间等待。手动恢复和后台任务在重启后也遵守该时间。提前恢复只返回剩余等待时间，保留上次实际处理时记录的耗时。到期后直接访问原结果接口，修改地址后须先恢复原配置。
+- 进入取件阶段后，任务列表、请求回执和等待中的工作流可通过 `content_pending: true` 识别该阶段。生成进度和旧的轮询计划随阶段切换一起清除，服务商要求的等待时间仍有效。旧回执若只在受保护的数据中记录了取件阶段，首次成功认领时会补齐列表标记。只读查询不会解开回执或访问服务商。
+- 若供应商支持任务取消，配置 `poll.cancel`，例如 `{"path":"jobs/{id}/cancel","method":"POST"}`。取消仅在 Agent 显式调用 `media_cancel_task` 时进行，支持 POST 或 DELETE。已进入上述取件阶段的回执会拒绝取消。请先确认对应接口不会误删成品。
 - `timeout` 是每次执行时限，默认 660 秒，范围 10 到 3600。`poll.interval` 为 1 到 120 秒且必须小于超时。客户端调用上限应留有余量。`task_ttl` 为恢复记录有效秒数，可设 60 到 604800。恢复进度不会延长它。已保存任务贴合原项目、输出目录与原查询地址。部分批次恢复还会核对结果字段映射。
 - `output` 配置图片目录，`outputs.video`、`outputs.audio` 分别配置视频、音频目录。均相对项目根目录，使用正斜线分段，每段 1 到 64 个英文字母、数字、下划线或连字符。`videos.max_mb` 和 `audio.max_mb` 控制单文件上限，最大分别为 8192 和 2048 MiB。
 

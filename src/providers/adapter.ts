@@ -13,6 +13,7 @@ import { MiB, requireThat } from '../core/errors.js';
 import { encodeJson } from '../core/json.js';
 
 export interface FileInput {
+  reference?: { asset_id: string; version: string };
   data: Buffer;
   mime: string;
   extension: string;
@@ -136,6 +137,11 @@ export function validateControls(target: Target, input: Generation) {
     );
   }
 }
+export function effectiveDuration(target: Target, duration?: number) {
+  const kind = medium(target.action);
+  if (kind === 'image' || target.action === 'speech') return undefined;
+  return duration ?? (kind === 'video' ? target.profile.videos?.duration : target.profile.audio?.duration);
+}
 export function variablesFor(target: Target, input: Generation) {
   const { profile: p, op, action, model } = target;
   const kind = medium(action);
@@ -185,7 +191,7 @@ export function variablesFor(target: Target, input: Generation) {
       speed: input.speed ?? p.audio?.speed,
     });
   } else {
-    const duration = input.duration ?? (kind === 'video' ? p.videos?.duration : p.audio?.duration);
+    const duration = effectiveDuration(target, input.duration);
     requireThat(duration && duration > 0 && duration <= 3600, 'Invalid duration.', 'duration');
     requireThat(
       !op.duration_range || (duration >= op.duration_range[0] && duration <= op.duration_range[1]),
@@ -330,13 +336,16 @@ export function jobId(obj: unknown, poll: Poll) {
   );
   return String(id);
 }
+export function isCancelled(state: string) {
+  return /^cancell?ed$/i.test(state);
+}
 export function stateOf(obj: unknown, poll: Poll) {
   const state = select(obj, poll.state);
   requireThat(
     typeof state === 'string' && state.trim(),
     'Missing or invalid job status. Check poll.state.',
   );
-  if (poll.failed.includes(state)) return 'failed';
+  if (poll.failed.includes(state)) return isCancelled(state) ? 'cancelled' : 'failed';
   return poll.ready.includes(state) ? 'ready' : 'pending';
 }
 export function endpoint(profile: Target['profile'], path: string, id?: string) {
