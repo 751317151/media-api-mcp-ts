@@ -115,7 +115,8 @@ try {
   process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';
   mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
-  const page = await browser.newPage({ viewport: { width: 1366, height: 940 } });
+  // 前半段按中文文案定位控件，避免 CI 浏览器的系统语言影响断言。
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1366, height: 940 } });
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
