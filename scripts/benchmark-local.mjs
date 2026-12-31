@@ -4,25 +4,34 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseConfig, starter } from '../dist/core/config.js';
+import { listAssets, listProjectAssets } from '../dist/media/catalog.js';
 import { GalleryIndex, gallery } from '../dist/media/gallery.js';
-import { dueTasks, listTasks, readTasks, taskSnapshot } from '../dist/tasks/directory.js';
+import {
+  dueTasks,
+  listTasks,
+  readTags,
+  readTasks,
+  taskPage,
+  taskSnapshot,
+} from '../dist/tasks/directory.js';
 import { hash, readStore, TaskStore } from '../dist/tasks/store.js';
 
-async function median(run) {
-  await run();
-  const times = [];
-  for (let i = 0; i < 9; i++) {
-    const start = performance.now();
-    await run();
-    times.push(performance.now() - start);
-  }
-  return Number(times.sort((a, b) => a - b)[4].toFixed(2));
-}
 async function compare(label, baseline, optimized) {
   assert.deepEqual(await optimized(), await baseline(), label);
-  const full = await median(baseline);
-  const fast = await median(optimized);
-  console.log(label, { baseline_ms: full, optimized_ms: fast });
+  const samples = [[], []];
+  const runs = [baseline, optimized];
+  // 每轮交换先后顺序，减少连续测完一组后机器负载变化带来的偏差。
+  for (let i = 0; i < 9; i++) {
+    for (const index of i % 2 ? [1, 0] : [0, 1]) {
+      const start = performance.now();
+      await runs[index]();
+      samples[index].push(performance.now() - start);
+    }
+  }
+  const [baseline_ms, optimized_ms] = samples.map((times) =>
+    Number(times.sort((a, b) => a - b)[4].toFixed(2)),
+  );
+  console.log(label, { baseline_ms, optimized_ms });
 }
 
 async function measureGallery(root, config) {
@@ -53,6 +62,26 @@ async function measureGallery(root, config) {
   } finally {
     index.clear();
   }
+
+  const assets = await listAssets(root, cfg, { limit: 2400 });
+  const store = new TaskStore(config);
+  try {
+    const scope = hash(root);
+    const insert = store.db.prepare('INSERT INTO asset_tags VALUES(?,?,?)');
+    store.transaction(() => {
+      for (const item of assets.items) insert.run(scope, item.asset_id, '["art","keep"]');
+    });
+  } finally {
+    store.close();
+  }
+  const filter = { limit: 20 };
+  const tagged = () => listProjectAssets(root, cfg, config, filter);
+  assert.deepEqual((await tagged()).items[0].tags, ['art', 'keep']);
+  await compare(
+    'MCP asset tags (20/2400)',
+    () => listAssets(root, cfg, filter, readTags(config, root, undefined, cfg)),
+    tagged,
+  );
 }
 
 async function measureReceipts(root, config) {
@@ -87,6 +116,36 @@ async function measureReceipts(root, config) {
     () => readStore(config, (store) => readTasks(store, root, args)),
     () => listTasks(config, root, args),
   );
+
+  // 两条路径使用同一索引。基线沿用控制台的全量计数和分页查询。
+  const busy = () => listTasks(config, root, { ...args, status: 'in_use' });
+  const full = () =>
+    readStore(config, (store) => {
+      store.db.exec('BEGIN');
+      try {
+        const {
+          tasks,
+          task_page: { total },
+        } = taskPage(store, root, 'in_use', 0, args.limit);
+        return { items: tasks, total, next_offset: total > args.limit ? args.limit : null };
+      } finally {
+        store.db.exec('COMMIT');
+      }
+    });
+  assert.equal(busy().total, 0);
+  await compare('MCP in_use (0/10000)', full, busy);
+  const claims = new TaskStore(config);
+  try {
+    claims.db
+      .prepare(
+        'UPDATE receipts SET pid=? WHERE rowid IN (SELECT rowid FROM receipts ORDER BY rowid LIMIT 5)',
+      )
+      .run(process.pid);
+  } finally {
+    claims.close();
+  }
+  assert.equal(busy().total, 5);
+  await compare('MCP in_use (5/10000)', full, busy);
 }
 
 const base = await realpath(await mkdtemp(join(tmpdir(), 'media-bench-')));

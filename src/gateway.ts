@@ -4,7 +4,7 @@ import { Problem, requireThat, safeError } from './core/errors.js';
 import { Trace } from './core/trace.js';
 import type { Network } from './core/transport.js';
 import { type Context, workspace } from './core/workspace.js';
-import { getAsset, listAssets } from './media/catalog.js';
+import { getAsset, listProjectAssets } from './media/catalog.js';
 import type { FileInput } from './providers/adapter.js';
 import { listTasks, readTags, setTags, setTagsBatch } from './tasks/directory.js';
 import { LimitError, usageReport } from './tasks/limits.js';
@@ -208,7 +208,7 @@ export class Gateway {
         return local(result, result.status === 'failed' || result.status === 'uncertain');
       }
       if (tool === 'media_list_assets')
-        return local(await listAssets(root, cfg, args, readTags(config, root, undefined, cfg), signal));
+        return local(await listProjectAssets(root, cfg, config, args, signal));
       if (tool === 'media_get_asset' || tool === 'media_set_asset_tags') {
         const { preview, ...item } = await getAsset(root, cfg, args.asset_id ?? '', args.preview ?? false);
         if (tool === 'media_set_asset_tags')

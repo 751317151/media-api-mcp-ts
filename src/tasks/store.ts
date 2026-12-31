@@ -100,6 +100,8 @@ export class TaskStore {
           'CREATE TABLE IF NOT EXISTS receipts (code TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,protected BLOB NOT NULL,owner TEXT,pid INTEGER);' +
           'CREATE INDEX IF NOT EXISTS by_scope ON receipts(scope,expires);' +
           'CREATE INDEX IF NOT EXISTS recent_receipts ON receipts(scope,created);' +
+          // 只为有占用进程的回执建索引，按与任务分页一致的创建时间和 rowid 顺序读取。
+          'CREATE INDEX IF NOT EXISTS receipt_owners ON receipts(scope,created) WHERE pid IS NOT NULL;' +
           'CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,profile TEXT,action TEXT,status TEXT,requested INTEGER,saved INTEGER DEFAULT 0,estimated_usd REAL);' +
           'CREATE TABLE IF NOT EXISTS history_meta (id TEXT PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,model TEXT,price_source TEXT);' +
           'CREATE INDEX IF NOT EXISTS recent_history ON history(scope,created);' +

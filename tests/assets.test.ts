@@ -1,12 +1,13 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { parseConfig, starter } from '../src/core/config.js';
 import { Gateway } from '../src/gateway.js';
 import { gallery } from '../src/media/gallery.js';
 import { assetReference } from '../src/media/identity.js';
 import { readTags, setTags } from '../src/tasks/directory.js';
+import { hash, TaskStore } from '../src/tasks/store.js';
 import { sandbox } from './support.js';
 
 const name = (index: number) => `20261230120000-0000000${index}-abc-1.png`;
@@ -95,6 +96,94 @@ it('normalizes the MCP search like the console and rejects invalid, stale or for
 
 const webm = '20261230120000-00000008-abc-1.webm';
 const container = Buffer.from('1a45dfa3000000007765626d0000', 'hex');
+it('loads tags only for visible MCP assets and skips tag storage on an empty page', async () => {
+  const { root, config, dir, list } = await assets();
+  const id = (i: number) => assetReference(root, join(dir, name(i)), 'image').asset_id;
+  for (const i of [1, 2, 3]) await writeFile(join(dir, name(i)), '');
+  setTags(config, root, id(3), ['cover']);
+  const store = new TaskStore(config);
+  try {
+    // 末页的坏记录不应被前两页读取或解析。
+    store.db.prepare('INSERT INTO asset_tags VALUES(?,?,?)').run(hash(root), id(1), 'invalid-json');
+  } finally {
+    store.close();
+  }
+  const first = await list({ limit: 1 });
+  expect(first).toMatchObject({ total: 3, items: [{ asset_id: id(3), tags: ['cover'] }] });
+  expect(await list({ cursor: first?.next_cursor, limit: 1 })).toMatchObject({
+    items: [{ asset_id: id(2), tags: [] }],
+  });
+  const tables = vi.spyOn(TaskStore.prototype, 'hasTable');
+  try {
+    expect(await list({ offset: 3 })).toMatchObject({ total: 3, items: [], next_cursor: null });
+    expect(tables).not.toHaveBeenCalledWith('asset_tags');
+  } finally {
+    tables.mockRestore();
+  }
+});
+
+it('fetches a full MCP page of WebM aliases in one batch within the project', async () => {
+  const { root, other, config, list } = await assets(true);
+  const paths = Array.from({ length: 100 }, (_, i) =>
+    join(root, 'video', webm.replace('00000008', i.toString(16).padStart(8, '0'))),
+  );
+  await Promise.all(paths.map((path) => writeFile(path, container)));
+  const store = new TaskStore(config);
+  try {
+    const insert = store.db.prepare('INSERT INTO asset_tags VALUES(?,?,?)');
+    store.transaction(() => {
+      for (const path of paths) {
+        const id = assetReference(root, path, 'audio').asset_id;
+        insert.run(hash(root), id, '["old"]');
+        insert.run(hash(other), id, '["foreign"]');
+      }
+    });
+  } finally {
+    store.close();
+  }
+  const tables = vi.spyOn(TaskStore.prototype, 'hasTable');
+  try {
+    expect(await list({ limit: 100 })).toMatchObject({
+      total: 100,
+      items: paths.reverse().map((path) => ({
+        asset_id: assetReference(root, path, 'video').asset_id,
+        tags: ['old'],
+      })),
+      next_cursor: null,
+    });
+    expect(tables.mock.calls.filter(([name]) => name === 'asset_tags')).toHaveLength(1);
+  } finally {
+    tables.mockRestore();
+  }
+});
+
+it('merges old WebM tags on later pages and applies exact tag filters before pagination', async () => {
+  const { root, dir, config, list } = await assets(true);
+  const path = join(root, 'video', webm);
+  await writeFile(path, container);
+  const video = assetReference(root, path, 'video').asset_id;
+  const audio = assetReference(root, path, 'audio').asset_id;
+  setTags(config, root, audio, ['old', 'same']);
+  setTags(config, root, video, ['new', 'same']);
+  for (const i of [7, 9]) await writeFile(join(dir, name(i)), '');
+  const image = assetReference(root, join(dir, name(7)), 'image').asset_id;
+  setTags(config, root, image, ['old']);
+  const first = await list({ limit: 1 });
+  const merged = { asset_id: video, tags: ['new', 'same', 'old'] };
+  expect(await list({ cursor: first?.next_cursor, limit: 2 })).toMatchObject({
+    total: 3,
+    items: [merged, { asset_id: image, tags: ['old'] }],
+  });
+  const filtered = await list({ tag: 'old', limit: 1 });
+  expect(filtered).toMatchObject({ total: 2, items: [merged] });
+  expect(await list({ tag: 'old', cursor: filtered?.next_cursor })).toMatchObject({
+    total: 2,
+    items: [{ asset_id: image, tags: ['old'] }],
+    next_cursor: null,
+  });
+  expect(await list({ tag: 'Old' })).toMatchObject({ total: 0, items: [] });
+});
+
 it('assigns a single WebM identity in shared outputs, including direct lookup, tags and kind filters', async () => {
   const { root, cfg, config, list, call } = await assets(true);
   const path = join(root, 'video', webm);

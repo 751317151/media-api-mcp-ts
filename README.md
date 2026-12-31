@@ -330,7 +330,7 @@ npm pack
 
 `check` 包含前后端类型检查、Biome、构建、配置 Schema 一致性检查、覆盖率测试及真实 stdio 离线自检。`test:ui` 使用本机 Chromium、Edge 或 Chrome，可通过 `MEDIA_TEST_BROWSER` 指定路径。`test:package` 在临时目录安装本地包并检查 CLI、示例、静态资源和 MCP。`npm pack` 生成本地安装包。更新时重新执行 `npm ci` 和 `npm run build`，然后重连。卸载时移除客户端注册和安装目录，再按需处理用户配置、凭据和任务记录。项目中的媒体文件独立保留。
 
-`npm run bench:local` 在临时目录中比较 2,400 个素材的第二页和 10,000 条回执的后台筛选、MCP 分页。先核对结果一致，再分别预热并报告 9 次运行的中位耗时。全程使用模拟数据。
+`npm run bench:local` 用临时数据比较 2,400 个素材的控制台续页和 MCP 标签读取，以及 10,000 条回执的后台筛选、MCP 分页和 `in_use` 查询（0 或 5 条占用）。先预热并核对结果一致，再交替运行两种方案各 9 次，报告中位耗时。
 
 **Verify MCP** 工作流默认在 Ubuntu、Windows 和 macOS 上依次执行 `check`、`test:package` 和 `test:ui`。若默认 macOS 执行器长时间排队，可在 GitHub Actions 的 **Verify MCP → Run workflow** 中把 `macos_runner` 从 `macos-latest` 改为 `macos-15` 或 `macos-26-intel`，重新运行三平台矩阵。
 

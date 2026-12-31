@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { type Config, outputFor } from '../core/config.js';
 import { fail, requireThat } from '../core/errors.js';
 import { outputFolder } from '../core/workspace.js';
+import { readTags } from '../tasks/directory.js';
 import { inspectFile } from './files.js';
 import { assetReference, mediaName, versionOf } from './identity.js';
 import { type AssetFilter, type Entry, listing, pageStart } from './listing.js';
@@ -83,6 +84,26 @@ export async function listAssets(
     next_offset: last ? offset + page.length : null,
     next_cursor: last ? ['published', last.kind, last.name, scope].join(':') : null,
   };
+}
+
+export async function listProjectAssets(
+  root: string,
+  cfg: Config,
+  config: string,
+  filter: AssetFilter,
+  signal?: AbortSignal,
+) {
+  // 标签筛选影响总数和游标，必须在分页前完成。其他查询只为当前页补齐标签。
+  if (filter.tag) return listAssets(root, cfg, filter, readTags(config, root, undefined, cfg), signal);
+  const page = await listAssets(root, cfg, filter, undefined, signal);
+  const tags = readTags(
+    config,
+    root,
+    page.items.map((item) => item.asset_id),
+    cfg,
+  );
+  for (const item of page.items) item.tags = tags.get(item.asset_id) ?? [];
+  return page;
 }
 
 export async function locateAsset(root: string, cfg: Config, id: string) {

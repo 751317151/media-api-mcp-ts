@@ -3,6 +3,14 @@ import { webmAlias } from '../media/identity.js';
 import type { Arguments } from '../tools.js';
 import { alive, hash, readStore, TaskStore } from './store.js';
 
+function taskParams(root: string, now = Date.now()) {
+  return [hash(root), now, now + 60000] as const;
+}
+
+function placeholders(values: readonly unknown[]) {
+  return values.map(() => '?').join(',');
+}
+
 // 后台仅取本轮可处理的 ID 和有效期。保留旧数据库中没有附表的回执。
 export function dueTasks(config: string, root: string, now: number) {
   return readStore(config, (store) => {
@@ -18,7 +26,7 @@ export function dueTasks(config: string, root: string, now: number) {
  ORDER BY r.expires,r.created,r.rowid DESC`;
     const rows = store.db
       .prepare(sql)
-      .iterate(hash(root), now, now + 60000, ...(info ? [now] : []), ...(retry ? [now] : []));
+      .iterate(...taskParams(root, now), ...(info ? [now] : []), ...(retry ? [now] : []));
     const owners = new Map<number, boolean>();
     const due: { task_id: string; expires: number }[] = [];
     for (const row of rows) {
@@ -36,6 +44,17 @@ export function dueTasks(config: string, root: string, now: number) {
 export function taskSnapshot(config: string, root: string) {
   return readStore(config, (store) => readTasks(store, root, { limit: Number.MAX_SAFE_INTEGER }).items);
 }
+
+function activePids(store: TaskStore, args: ReturnType<typeof taskParams>) {
+  return store.db
+    .prepare(
+      'SELECT DISTINCT pid FROM receipts WHERE scope=? AND expires>? AND created<=? AND pid IS NOT NULL',
+    )
+    .all(...args)
+    .map((row) => Number(row.pid))
+    .filter((pid) => pid && alive(pid));
+}
+
 export function listTasks(
   config: string,
   root: string,
@@ -49,25 +68,33 @@ export function listTasks(
     try {
       let total: number;
       let items: ReturnType<typeof describeTask>[];
-      if (status) {
+      if (status && status !== 'in_use') {
         const page = taskPage(store, root, status, offset, limit, bindings);
         total = page.task_page.total;
         items = page.tasks;
       } else {
-        const now = Date.now();
-        const params = [hash(root), now, now + 60000];
+        const args = taskParams(root);
+        // MCP 只需要匹配数，不需要控制台的全量计数。进程状态在本次查询中只核对一次。
+        const owners = status === 'in_use' ? activePids(store, args) : undefined;
+        if (owners?.length === 0) return { items: [], total: 0, next_offset: null };
+        const filter = owners ? ` AND r.pid IN (${placeholders(owners)})` : '';
+        const params = owners ? [...args, ...owners] : args;
         total = Number(
           store.db
-            .prepare('SELECT count(*) AS total FROM receipts WHERE scope=? AND expires>? AND created<=?')
+            .prepare(
+              `SELECT count(*) AS total FROM receipts r WHERE scope=? AND expires>? AND created<=?${filter}`,
+            )
             .get(...params)?.total,
         );
         const rows =
           offset >= total
             ? []
             : store.db
-                .prepare(`${taskQuery(store)} ORDER BY r.created DESC,r.rowid DESC LIMIT ? OFFSET ?`)
+                .prepare(
+                  `${taskQuery(store)}${filter} ORDER BY r.created DESC,r.rowid DESC LIMIT ? OFFSET ?`,
+                )
                 .all(...params, limit, offset);
-        items = rows.map((row) => describeTask(row, taskState(row), bindings));
+        items = rows.map((row) => describeTask(row, status ?? taskState(row), bindings));
       }
       return { items, total, next_offset: offset + limit < total ? offset + limit : null };
     } finally {
@@ -123,13 +150,12 @@ export function readTasks(
   bindings?: ReadonlySet<string>,
   run?: string,
 ) {
-  const now = Date.now();
   const rows = store
     ? store.db
         .prepare(
           `${taskQuery(store)} ${run ? 'AND r.code IN (SELECT code FROM request_receipts WHERE run=?)' : ''} ORDER BY r.created DESC,r.rowid DESC`,
         )
-        .iterate(hash(root), now, now + 60000, ...(run ? [run] : []))
+        .iterate(...taskParams(root), ...(run ? [run] : []))
     : [];
   const items: ReturnType<typeof describeTask>[] = [];
   let total = 0;
@@ -153,16 +179,9 @@ export function taskPage(
 ) {
   const empty = { tasks: [], task_page: { total: 0, all_total: 0, pollable: 0, status, offset } };
   if (!store) return empty;
-  const now = Date.now();
-  const args = [hash(root), now, now + 60000];
-  const active = store.db
-    .prepare(
-      'SELECT DISTINCT pid FROM receipts WHERE scope=? AND expires>? AND created<=? AND pid IS NOT NULL',
-    )
-    .all(...args)
-    .map((row) => Number(row.pid))
-    .filter((pid) => pid && alive(pid));
-  const inUse = active.length ? `pid IN (${active.map(() => '?').join(',')})` : '0';
+  const args = taskParams(root);
+  const active = activePids(store, args);
+  const inUse = active.length ? `pid IN (${placeholders(active)})` : '0';
   const query = `WITH tasks AS (${taskQuery(store)}), states AS (
     SELECT *,CASE WHEN ${inUse} THEN 'in_use' WHEN kind='download' THEN 'download' ELSE 'pending' END AS state FROM tasks
   )`;
@@ -193,15 +212,21 @@ export function taskPage(
     },
   };
 }
-export function readTags(config: string, root: string, asset?: string, cfg?: Config) {
+export function readTags(config: string, root: string, asset?: string | readonly string[], cfg?: Config) {
+  const ids = typeof asset === 'string' ? [asset] : asset;
+  if (ids?.length === 0) return new Map<string, string[]>();
   return readStore(config, (store) => {
     const map = new Map<string, string[]>();
     if (!store?.hasTable('asset_tags')) return map;
-    const rows = asset
-      ? store.db
-          .prepare('SELECT asset,tags FROM asset_tags WHERE scope=? AND asset IN (?,?)')
-          .all(hash(root), asset, webmAlias(root, cfg, asset) ?? null)
-      : store.db.prepare('SELECT asset,tags FROM asset_tags WHERE scope=?').all(hash(root));
+    // MCP 一页最多 100 项。把旧 WebM ID 一并查出，整页只读一次标签表。
+    const keys = ids?.flatMap((id) => {
+      const alias = webmAlias(root, cfg, id);
+      return alias ? [id, alias] : [id];
+    });
+    const filter = keys ? ` AND asset IN (${placeholders(keys)})` : '';
+    const rows = store.db
+      .prepare(`SELECT asset,tags FROM asset_tags WHERE scope=?${filter}`)
+      .all(hash(root), ...(keys ?? []));
     for (const row of rows) map.set(String(row.asset), JSON.parse(String(row.tags)));
     // 读取时保留旧数据库，视频标签优先，补上旧音频 ID 中的其他标签。
     if (cfg)

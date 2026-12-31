@@ -269,7 +269,7 @@ Each remote request times out after 15 seconds. Redirects are refused.
 
 Run `npm run check` for types, lint, builds, schema consistency, coverage and stdio verification. Regenerate the schema with `npm run schema`. Run `npm run test:ui` with a local Chromium browser, optionally selected by `MEDIA_TEST_BROWSER`. Run `npm run test:package` to install a temporary production package and verify its CLI, example files, schema and web assets. `npm pack` creates a local archive without publishing.
 
-Run `npm run bench:local` to compare second-page gallery reads with 2,400 files and worker and MCP queries with 10,000 receipts. It checks equivalent results, warms up each path and reports the median of nine runs using temporary local data.
+Run `npm run bench:local` to compare gallery pagination and MCP tag reads across 2,400 assets. It also measures worker scans, MCP pagination and `in_use` queries with 0 or 5 claimed receipts out of 10,000. The benchmark uses temporary local data, checks that both paths return identical results during warmup, then alternates their order and reports the median of nine runs per path.
 
 The **Verify MCP** workflow runs `check`, `test:package` and `test:ui` on Ubuntu, Windows and macOS. If macOS capacity is limited, use **Actions → Verify MCP → Run workflow** and change `macos_runner` from `macos-latest` to `macos-15` or `macos-26-intel`. The manual run still tests all three platforms.
 
