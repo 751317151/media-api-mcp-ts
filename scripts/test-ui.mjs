@@ -1378,6 +1378,19 @@ try {
   console.log(
     'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | single upload across reloads | model selection | routing + polling | local mock | configuration and conflicts | WebDAV sync | backup restore | library paging and batch tags | desktop + mobile',
   );
+} catch (error) {
+  // Actions 摘要只标注测试位置和错误类别，避免把请求内容或页面文本带入注解。
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const frame = error?.stack?.match(
+      /[/\\]scripts[/\\](test-ui|test-preview|ui-support)\.mjs:(\d+):(\d+)/,
+    );
+    if (frame) {
+      const [, script, line, col] = frame;
+      const type = ['AssertionError', 'TimeoutError'].includes(error.name) ? error.name : 'Error';
+      console.error(`::error file=scripts/${script}.mjs,line=${line},col=${col}::UI ${type}`);
+    }
+  }
+  throw error;
 } finally {
   finishUpload.resolve();
   dav.close();
