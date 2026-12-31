@@ -6,7 +6,7 @@ import { loadConfig, type Medium, outputFor } from './core/config.js';
 import { IMAGE_LIMIT, MiB, requireThat } from './core/errors.js';
 import { outputFolder } from './core/workspace.js';
 import { inspectFile, inspectImage } from './media/files.js';
-import { versionOf } from './media/identity.js';
+import { mediaName, versionOf } from './media/identity.js';
 
 type ByteRange = { start: number; end: number };
 // 解析单个 Range 请求头（bytes=start-end、bytes=start- 或 bytes=-suffix）。
@@ -110,7 +110,9 @@ export function createPreviews(root: string, config: string) {
     res.writeHead(204).end();
   }
   async function locate(kind: Medium, name: string) {
-    const out = await outputFolder(root, outputFor(await loadConfig(config), kind), false);
+    const cfg = await loadConfig(config);
+    requireThat(mediaName(name, kind, cfg), unavailable);
+    const out = await outputFolder(root, outputFor(cfg, kind), false);
     const file = join(out, name);
     const st = await lstat(file);
     requireThat(st.isFile() && st.size <= 96 * MiB, unavailable);

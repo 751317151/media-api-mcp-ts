@@ -50,6 +50,10 @@ async function fixture() {
 }
 
 describe('local media playback', () => {
+  it('rejects the alternate audio path for a shared video WebM', async () => {
+    const { post, video } = await fixture();
+    expect((await post(`/api/preview/audio/${video}`)).status).toBe(400);
+  });
   it('requires a scoped cookie for native ranges, revokes on close and retains normal route authentication', async () => {
     const { open, video, origin, audio } = await fixture();
     const direct = `${origin}/api/preview/audio/${audio}`;

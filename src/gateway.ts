@@ -155,7 +155,7 @@ export class Gateway {
       if (failed) throw failed.reason;
     }
     signal.throwIfAborted();
-    const saved = setTagsBatch(config, root, assets, tags);
+    const saved = setTagsBatch(config, root, assets, tags, cfg);
     return assets.map((asset_id) => ({ asset_id, tags: saved }));
   }
   async call(name: string, input: unknown, ctx: Context = {}, upload?: Upload): Promise<CallToolResult> {
@@ -208,15 +208,15 @@ export class Gateway {
         return local(result, result.status === 'failed' || result.status === 'uncertain');
       }
       if (tool === 'media_list_assets')
-        return local(await listAssets(root, cfg, args, readTags(config, root)));
+        return local(await listAssets(root, cfg, args, readTags(config, root, undefined, cfg), signal));
       if (tool === 'media_get_asset' || tool === 'media_set_asset_tags') {
         const { preview, ...item } = await getAsset(root, cfg, args.asset_id ?? '', args.preview ?? false);
         if (tool === 'media_set_asset_tags')
-          return local(setTags(config, root, item.asset_id, args.tags ?? []));
+          return local(setTags(config, root, item.asset_id, args.tags ?? [], cfg));
         const response = local({
           ...item,
           provenance: await provenance(config, root, cfg, item.asset_id),
-          tags: readTags(config, root, item.asset_id).get(item.asset_id) ?? [],
+          tags: readTags(config, root, item.asset_id, cfg).get(item.asset_id) ?? [],
         });
         if (preview) response.content.push({ type: 'image', mimeType: 'image/jpeg', data: preview });
         return response;

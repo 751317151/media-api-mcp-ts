@@ -6,6 +6,7 @@ import { gallery } from '../src/console-state.js';
 import { outputFor, parseConfig, starter } from '../src/core/config.js';
 import { Gateway } from '../src/gateway.js';
 import { assetReference } from '../src/media/catalog.js';
+import { GalleryIndex } from '../src/media/gallery.js';
 import { readTags, setTags } from '../src/tasks/directory.js';
 import { makePng, sandbox } from './support.js';
 
@@ -195,6 +196,96 @@ describe('gallery directory scans', () => {
       '素材筛选参数无效',
     );
     expect(scan.count).toBe(3);
+  });
+  it.each(['newest', 'largest'] as const)(
+    'reuses only stable %s ordering, rereads the visible page and rebuilds on changes',
+    async (sort) => {
+      const { root, config, cfg, dir } = await fixture();
+      const index = new GalleryIndex();
+      const options = { sort, limit: 4, index };
+      try {
+        const first = await gallery(root, cfg, config, options);
+        const cursor = first.next_cursor ?? '';
+        expect(scan.count).toBe(24);
+        const id = assetReference(root, join(dir, filename(4)), 'image').asset_id;
+        setTags(config, root, id, ['new']);
+        const second = await gallery(root, cfg, config, { ...options, cursor });
+        expect(second.items[0]).toMatchObject({ name: filename(4), tags: ['new'] });
+        expect(scan.count).toBe(28);
+        await writeFile(join(dir, filename(4)), 'larger than before');
+        const updated = await gallery(root, cfg, config, { ...options, cursor });
+        expect(updated.items.map((x) => x.name)).toEqual([5, 6, 7, 8].map(filename));
+        await rm(join(dir, filename(5)));
+        await writeFile(join(dir, filename(26)), 'larger and newer');
+        expect((await gallery(root, cfg, config, { ...options, cursor })).items.map((x) => x.name)).toEqual(
+          [6, 7, 8, 9].map(filename),
+        );
+        scan.count = 0;
+        await gallery(root, cfg, config, options);
+        expect(scan.count).toBe(24);
+        index.clear();
+        await gallery(root, cfg, config, { ...options, cursor });
+        expect(scan.count).toBe(48);
+      } finally {
+        index.clear();
+      }
+    },
+  );
+  it('revalidates indexed results after a filter change and releases a cancelled scan', async () => {
+    const { root, config, cfg, dir } = await fixture();
+    const index = new GalleryIndex();
+    const options = { sort: 'largest', limit: 2, index } as const;
+    const controller = new AbortController();
+    try {
+      const first = await gallery(root, cfg, config, options);
+      const ids = [0, 1, 2, 3, 4].map(
+        (i) => assetReference(root, join(dir, filename(i)), 'image').asset_id,
+      );
+      for (const id of ids.slice(0, 4)) setTags(config, root, id, ['set']);
+      const filtered = await gallery(root, cfg, config, { ...options, tag: 'set' });
+      setTags(config, root, ids[2] ?? '', []);
+      setTags(config, root, ids[4] ?? '', ['set']);
+      const next = await gallery(root, cfg, config, {
+        ...options,
+        tag: 'set',
+        cursor: filtered.next_cursor ?? '',
+      });
+      expect(next.items.map((x) => x.name)).toEqual([3, 4].map(filename));
+      index.clear();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      scan.before = async () => controller.abort();
+      await expect(
+        gallery(root, cfg, config, { ...options, signal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+      scan.before = undefined;
+      expect(
+        (await gallery(root, cfg, config, { ...options, cursor: first.next_cursor ?? '' })).items.map(
+          (x) => x.name,
+        ),
+      ).toEqual([2, 3].map(filename));
+    } finally {
+      index.clear();
+      vi.useRealTimers();
+    }
+  });
+  it('expires the sort index and bypasses a directory that cannot be watched', async () => {
+    const { root, config, cfg, dir } = await fixture();
+    const index = new GalleryIndex();
+    const options = { sort: 'largest', limit: 4, index } as const;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const first = await gallery(root, cfg, config, options);
+      vi.advanceTimersByTime(31000);
+      const page = await gallery(root, cfg, config, { ...options, cursor: first.next_cursor ?? '' });
+      expect(page.items.map((item) => item.name)).toEqual([4, 5, 6, 7].map(filename));
+      expect(scan.count).toBe(48);
+      expect(index.begin('missing', page.items, new Set([join(dir, 'missing')]), 1)).toBeUndefined();
+    } finally {
+      index.clear();
+      vi.useRealTimers();
+    }
   });
   it('stops scanning after the client leaves', async () => {
     const { root, config, cfg } = await fixture();

@@ -96,7 +96,7 @@ Use [model_settings](examples/model-settings.json) in the profile JSON editor to
 | `media_run_workflow` | Execute or resume an approved plan with the same inputs and `plan_id`. Use `recover_only: true` to retrieve existing work without new submissions. |
 | `media_list_tasks` | List live receipts by `pending`, `download` or `in_use` with progress and Unix millisecond timestamps. Use `media_history` for finished submissions. |
 | `media_set_asset_tags` | Replace local project/path tags with up to 16 non-sensitive labels of 48 characters each, or clear them with `[]`. No uploads. |
-| `media_list_assets` | Page through generated outputs by UTC filename descending. Filter by `kind`, exact `tag` and filename substring `query`. Pass `next_offset` as `offset` until null. |
+| `media_list_assets` | Page through generated outputs by UTC filename descending. Filter by `kind`, exact `tag`, inclusive UTC dates and case-insensitive filename substring `query`. Pass `next_cursor` as `cursor` until null. |
 | `media_get_asset` | Inspect a local `asset_id` with optional `preview:true` for a JPEG thumbnail. WAV, FLAC, MP4, M4A and MOV may include `duration_seconds` when available |
 | `media_validate_request` | Check `tool` and its generation `arguments` locally. Returns the selected profile, model, input sizes and submission estimate (null for unknown). No uploads or output writes. |
 | `media_history` | Read project submission counts and configured estimates |
@@ -109,6 +109,10 @@ Read `structuredContent.files`, `errors`, `warnings`, `receipts` and `submitted`
 Use `media_list_assets` to discover matching published names in configured output folders. Image `asset_id` values work in `image` or `images` within the same workspace. IDs identify paths, so recheck files after changes. Only upload authorized images. Validate with `{"tool":"media_generate_video","arguments":{"prompt":"Pan left","image":"art/city.png"}}` via `media_validate_request`. Supply `project_dir` inside `arguments` for multiple roots. Local validation cannot guarantee write access or remote availability. Generation reads current settings and files again.
 
 For example, call `media_list_assets` with `{"kind":"image","date_from":"2026-12-01","date_to":"2026-12-07","limit":10}`. Both bounds are optional and inclusive. Filtering uses the UTC publication date in the filename before pagination.
+
+Keep the same filters and pass the returned `next_cursor` unchanged as `cursor`. The page size can change. Deleting a file on an earlier page, including the last file, will not skip later results. Restart on the first page to see newer files or change the project, output folders or filters. Legacy `next_offset` and `offset` remain available. The cursor takes precedence. Filename search trims surrounding whitespace and ignores case. Tags remain case-sensitive.
+
+When video and audio share a folder, `.webm` identifies video and `.weba` identifies audio. Separate audio folders still support legacy `.webm` files. List assets again to obtain the video ID in shared folders. Reads combine existing tags from both IDs without writing. Replacing or clearing the tags updates both entries in one transaction.
 
 ### Duplicate protection
 
@@ -195,7 +199,7 @@ The **API Key** password field writes to the OS credential store through the aut
 **System settings → Backup and restore** shows the local configuration path and offers **Restore previous backup** only for a valid `config.json.bak`. Check its timestamp, size and retention period before confirming. The service checks the revisions of both files under the write lock. If either changed, it stops and keeps your draft. After a successful restore, the previous configuration becomes the new backup. Removing the last profile moves the current file to the backup. With no current file, restoring consumes that backup and creating a new configuration preserves it.
 
 - **Tasks and usage** pages through recovery codes and submission history independently, ten rows at a time. While requests or pending tasks remain, the page refreshes the selected rows, counts, shared budget, per-profile totals and seven-day UTC trend. Polling pauses when you leave the page. Expand **Result files** to check which files still match the recorded versions. Task cancellation requires confirmation. Use the agent tools for recovery.
-- **Project assets** supports filename, type and tag filters and sorting by name, size or modification time. Each page loads 120 items. **Load more** resumes from the last sort key, so deleting an earlier file does not skip later items. Reload the list to see new files sorted before that point. Refreshing clears the selection. Select up to 120 across loaded pages to apply or clear tags. Validation runs on at most two files at once, subject to the shared `max_concurrency` limit. A single transaction writes the entire batch after all checks pass. Failed validation or cancellation before the write leaves the original tags intact. Changing filters or sorting clears the selection.
+- **Project assets** supports filename, type and tag filters and sorting by name, size or modification time. Each page loads 120 items. For size and modification time, each console can reuse one sorted list of up to 50,000 matches for up to 30 seconds. Later pages recheck directory entries, tags and visible file metadata. Reloading the first page starts a fresh scan. **Load more** resumes from the last sort key, so deleting an earlier file does not skip later items. Reload the list to see new files sorted before that point. Refreshing clears the selection. Select up to 120 across loaded pages to apply or clear tags. Validation runs on at most two files at once, subject to the shared `max_concurrency` limit. A single transaction writes the entire batch after all checks pass. Failed validation or cancellation before the write leaves the original tags intact. Changing filters or sorting clears the selection.
 - **Local previews** display image thumbnails for files up to 24 MiB and support audio and video up to 96 MiB. The browser can request byte ranges for playback and seeking. Format support depends on your browser. Each playback session uses a temporary cookie scoped to one file version. Closing the preview revokes access. Reopen the preview after 15 minutes of inactivity. The dialog also shows provenance and lets you edit local tags.
 
 Close the service with Ctrl+C. The console runs independently of stdio.
@@ -264,6 +268,8 @@ Each remote request times out after 15 seconds. Redirects are refused.
 ## Development
 
 Run `npm run check` for types, lint, builds, schema consistency, coverage and stdio verification. Regenerate the schema with `npm run schema`. Run `npm run test:ui` with a local Chromium browser, optionally selected by `MEDIA_TEST_BROWSER`. Run `npm run test:package` to install a temporary production package and verify its CLI, example files, schema and web assets. `npm pack` creates a local archive without publishing.
+
+Run `npm run bench:local` to compare second-page gallery reads with 2,400 files and worker and MCP queries with 10,000 receipts. It checks equivalent results, warms up each path and reports the median of nine runs using temporary local data.
 
 The **Verify MCP** workflow runs `check`, `test:package` and `test:ui` on Ubuntu, Windows and macOS. If macOS capacity is limited, use **Actions → Verify MCP → Run workflow** and change `macos_runner` from `macos-latest` to `macos-15` or `macos-26-intel`. The manual run still tests all three platforms.
 

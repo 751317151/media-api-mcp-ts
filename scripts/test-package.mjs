@@ -44,6 +44,7 @@ try {
     'dist/tasks/routes.js',
     'dist/media/identity.js',
     'dist/media/gallery.js',
+    'dist/media/listing.js',
     'dist/tasks/workflow.js',
     'dist/console-image.js',
     'dist/console-preview.js',

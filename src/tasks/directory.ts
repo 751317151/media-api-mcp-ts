@@ -1,12 +1,82 @@
+import type { Config } from '../core/config.js';
+import { webmAlias } from '../media/identity.js';
 import type { Arguments } from '../tools.js';
 import { alive, hash, readStore, TaskStore } from './store.js';
 
-// Internal consumers need one consistent view even when another process retires a receipt.
-export function taskSnapshot(config: string, root: string) {
-  return listTasks(config, root, { limit: Number.MAX_SAFE_INTEGER }).items;
+// 后台仅取本轮可处理的 ID 和有效期。保留旧数据库中没有附表的回执。
+export function dueTasks(config: string, root: string, now: number) {
+  return readStore(config, (store) => {
+    if (!store) return [];
+    const info = store.hasTable('task_info');
+    const retry = store.hasTable('task_retry');
+    const flows = store.hasTable('flow_receipts');
+    const sql = `SELECT r.code,r.pid,r.expires FROM receipts r
+ WHERE r.scope=? AND r.expires>? AND r.created<=?
+ ${info ? 'AND NOT EXISTS (SELECT 1 FROM task_info WHERE code=r.code AND next_poll>?)' : ''}
+ ${flows ? 'AND NOT EXISTS (SELECT 1 FROM flow_receipts WHERE code=r.code)' : ''}
+ ${retry ? 'AND NOT EXISTS (SELECT 1 FROM task_retry WHERE code=r.code AND until_ms>?)' : ''}
+ ORDER BY r.expires,r.created,r.rowid DESC`;
+    const rows = store.db
+      .prepare(sql)
+      .iterate(hash(root), now, now + 60000, ...(info ? [now] : []), ...(retry ? [now] : []));
+    const owners = new Map<number, boolean>();
+    const due: { task_id: string; expires: number }[] = [];
+    for (const row of rows) {
+      const pid = Number(row.pid);
+      if (pid) {
+        if (!owners.has(pid)) owners.set(pid, alive(pid));
+        if (owners.get(pid)) continue;
+      }
+      due.push({ task_id: String(row.code), expires: Number(row.expires) });
+    }
+    return due;
+  });
 }
-export function listTasks(config: string, root: string, args: Arguments, bindings?: ReadonlySet<string>) {
-  return readStore(config, (store) => readTasks(store, root, args, bindings));
+
+export function taskSnapshot(config: string, root: string) {
+  return readStore(config, (store) => readTasks(store, root, { limit: Number.MAX_SAFE_INTEGER }).items);
+}
+export function listTasks(
+  config: string,
+  root: string,
+  { status, offset = 0, limit = 20 }: Arguments,
+  bindings?: ReadonlySet<string>,
+) {
+  return readStore(config, (store) => {
+    if (!store) return { items: [], total: 0, next_offset: null };
+    // 数量与分页在同一快照读取，避免后台任务完成时两者不一致。
+    store.db.exec('BEGIN');
+    try {
+      let total: number;
+      let items: ReturnType<typeof describeTask>[];
+      if (status) {
+        const page = taskPage(store, root, status, offset, limit, bindings);
+        total = page.task_page.total;
+        items = page.tasks;
+      } else {
+        const now = Date.now();
+        const params = [hash(root), now, now + 60000];
+        total = Number(
+          store.db
+            .prepare('SELECT count(*) AS total FROM receipts WHERE scope=? AND expires>? AND created<=?')
+            .get(...params)?.total,
+        );
+        const rows =
+          offset >= total
+            ? []
+            : store.db
+                .prepare(`${taskQuery(store)} ORDER BY r.created DESC,r.rowid DESC LIMIT ? OFFSET ?`)
+                .all(...params, limit, offset);
+        items = rows.map((row) => describeTask(row, taskState(row), bindings));
+      }
+      return { items, total, next_offset: offset + limit < total ? offset + limit : null };
+    } finally {
+      store.db.exec('COMMIT');
+    }
+  });
+}
+function taskState(row: Record<string, unknown>) {
+  return row.pid && alive(Number(row.pid)) ? 'in_use' : row.kind === 'download' ? 'download' : 'pending';
 }
 type TaskStatus = NonNullable<Arguments['status']>;
 export type TaskFilter = TaskStatus | 'workflow' | 'all';
@@ -64,8 +134,7 @@ export function readTasks(
   const items: ReturnType<typeof describeTask>[] = [];
   let total = 0;
   for (const row of rows) {
-    const state =
-      row.pid && alive(Number(row.pid)) ? 'in_use' : row.kind === 'download' ? 'download' : 'pending';
+    const state = taskState(row);
     if (status && status !== state) continue;
     if (total >= offset && items.length < limit) items.push(describeTask(row, state, bindings));
     total++;
@@ -124,21 +193,32 @@ export function taskPage(
     },
   };
 }
-export function readTags(config: string, root: string, asset?: string) {
+export function readTags(config: string, root: string, asset?: string, cfg?: Config) {
   return readStore(config, (store) => {
     const map = new Map<string, string[]>();
     if (!store?.hasTable('asset_tags')) return map;
-    const rows = store.db
-      .prepare('SELECT asset,tags FROM asset_tags WHERE scope=? AND (? IS NULL OR asset=?)')
-      .all(hash(root), asset ?? null, asset ?? null);
+    const rows = asset
+      ? store.db
+          .prepare('SELECT asset,tags FROM asset_tags WHERE scope=? AND asset IN (?,?)')
+          .all(hash(root), asset, webmAlias(root, cfg, asset) ?? null)
+      : store.db.prepare('SELECT asset,tags FROM asset_tags WHERE scope=?').all(hash(root));
     for (const row of rows) map.set(String(row.asset), JSON.parse(String(row.tags)));
+    // 读取时保留旧数据库，视频标签优先，补上旧音频 ID 中的其他标签。
+    if (cfg)
+      for (const [id, tags] of map) {
+        if (!id.startsWith('asset:audio:')) continue;
+        const video = webmAlias(root, cfg, id);
+        if (!video) continue;
+        map.set(video, [...new Set([...(map.get(video) ?? []), ...tags])]);
+        map.delete(id);
+      }
     return map;
   });
 }
-export function setTags(config: string, root: string, asset: string, tags: string[]) {
-  return { asset_id: asset, tags: setTagsBatch(config, root, [asset], tags) };
+export function setTags(config: string, root: string, asset: string, tags: string[], cfg?: Config) {
+  return { asset_id: asset, tags: setTagsBatch(config, root, [asset], tags, cfg) };
 }
-export function setTagsBatch(config: string, root: string, assets: string[], tags: string[]) {
+export function setTagsBatch(config: string, root: string, assets: string[], tags: string[], cfg?: Config) {
   const store = new TaskStore(config);
   const unique = [...new Set(tags)];
   try {
@@ -150,7 +230,11 @@ export function setTagsBatch(config: string, root: string, assets: string[], tag
         : 'DELETE FROM asset_tags WHERE scope=? AND asset=?',
     );
     store.transaction(() => {
-      for (const asset of assets) statement.run(scope, asset, ...values);
+      for (const asset of assets) {
+        statement.run(scope, asset, ...values);
+        const alias = webmAlias(root, cfg, asset);
+        if (alias) store.db.prepare('DELETE FROM asset_tags WHERE scope=? AND asset=?').run(scope, alias);
+      }
     });
     return unique;
   } finally {

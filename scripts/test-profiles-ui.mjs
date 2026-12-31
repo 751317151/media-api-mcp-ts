@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { TaskStore } from '../dist/tasks/store.js';
+
+export async function checkProfiles(
+  { page, button, field, ability, system, capture, answerConfirm, confirmBox, readConfig, config, calls },
+  { base, dummy },
+) {
+  const template = field('接口模板');
+  assert.equal(await page.getByRole('textbox', { name: '完整配置 JSON' }).count(), 0);
+  await capture('new-provider');
+  await template.selectOption('mengma');
+  assert.equal(await field('API 基础地址').inputValue(), 'https://mengmaai.pro/v1');
+  assert.equal(await field('图生图请求路径').inputValue(), 'images/generations');
+  await template.selectOption('custom');
+  await page.locator('.curl-import summary').click();
+  const curl = field('cURL 请求示例');
+  await curl.fill(
+    `curl https://api.example.test/v1/images/generations -H "Authorization: Bearer ${dummy}" -d invalid`,
+  );
+  await button('解析示例').click();
+  await page.getByRole('alert').filter({ hasText: 'JSON' }).waitFor();
+  assert.equal(await curl.inputValue(), '');
+  assert.ok(!(await page.content()).includes(dummy));
+  await field('默认模型 ID').fill('keep-me');
+  await field('API Key').fill('temporary');
+  await curl.evaluate((element, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, `curl https://api.example.test/v1/images/generations -H "Authorization: Bearer ${dummy}" -d '{"model":"demo-image","prompt":"discard-me","size":"1024x1024","n":1}'`);
+  await page.getByText('模型 demo-image', { exact: true }).waitFor();
+  assert.doesNotMatch(await page.content(), new RegExp(`discard-me|${dummy}`));
+  const reference = field('同一路径也支持图生图（multipart）');
+  assert.ok(!(await reference.isChecked()));
+  await reference.check();
+  await capture('curl-preview');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await capture('curl-preview-mobile');
+  await button('填入表单').click();
+  await answerConfirm('放弃修改', false);
+  assert.equal(await field('默认模型 ID').inputValue(), 'keep-me');
+  assert.equal(await field('API Key').inputValue(), 'temporary');
+  await button('填入表单').click();
+  await answerConfirm('放弃修改');
+  assert.equal(await field('默认模型 ID').inputValue(), 'demo-image');
+  assert.equal(await field('API 基础地址').inputValue(), 'https://api.example.test/v1');
+  assert.equal(await field('API Key').inputValue(), '');
+  assert.equal(await field('图生图请求路径').inputValue(), 'images/generations');
+  assert.equal(await field('文生图请求路径').inputValue(), 'images/generations');
+  assert.equal(await field('最多参考图数').inputValue(), '1');
+  assert.ok(!existsSync(config));
+  assert.deepEqual(calls, []);
+  await capture('curl-applied-mobile');
+  await page.setViewportSize({ width: 1366, height: 940 });
+  await button('重置').click();
+  await answerConfirm('放弃修改');
+  await template.selectOption('gemini');
+  assert.match(await field('API 基础地址').inputValue(), /googleapis/);
+  assert.equal(await field('最多参考图数').inputValue(), '4');
+  await field('最多参考图数').selectOption('2');
+  await page.getByText('JSON · 自定义图片模板 · 最多 2 张参考图', { exact: true }).waitFor();
+  assert.equal(await field('请求头名称').inputValue(), 'x-goog-api-key');
+  assert.equal(await field('API Key').getAttribute('type'), 'password');
+  await template.selectOption('custom');
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /未保存/);
+  await answerConfirm('放弃修改');
+  assert.equal(await template.inputValue(), 'custom');
+  await field('接口名称').fill('my_api');
+  await field('默认模型 ID').fill('image-pro');
+  await field('API 基础地址').fill('http://example.test/v1');
+  await button('保存接口').click();
+  await page.getByRole('alert').filter({ hasText: '地址' }).waitFor();
+  assert.ok(!existsSync(config));
+  await field('API 基础地址').fill('https://api.example.test/v1');
+  await field('凭据来源').selectOption('env');
+  await field('环境变量名').fill('TEST_STUDIO_MEDIA_KEY');
+  await ability('图片编辑').click();
+  await page.getByText('https://api.example.test/v1/images/generations', { exact: true }).waitFor();
+  await capture('custom-provider');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await capture('custom-mobile');
+  await page.setViewportSize({ width: 1366, height: 940 });
+  await button('保存接口').click();
+  await page.getByRole('status').filter({ hasText: '已保存' }).waitFor();
+  assert.equal((await readConfig()).profiles.my_api.auth.key_env, 'TEST_STUDIO_MEDIA_KEY');
+  assert.equal((await readConfig()).profiles.my_api.images.edit.transport, 'multipart');
+  await button('添加接口').click();
+  await template.selectOption('runway');
+  const video = page.getByRole('region', { name: '文生视频参数' });
+  await video.locator('summary').click();
+  const idempotency = video.getByLabel('生成请求幂等头');
+  assert.equal(await idempotency.inputValue(), '');
+  await idempotency.selectOption('Idempotency-Key');
+  const polling = video.getByRole('checkbox', { name: '异步轮询' });
+  await polling.uncheck();
+  await polling.check();
+  assert.equal(await video.getByLabel('轮询路径').inputValue(), 'tasks/{id}');
+  await video.locator('summary').click();
+  await field('认证方式').selectOption('none');
+  await field('默认模型 ID').fill('video-test');
+  await button('保存接口').click();
+  await page.getByRole('status').filter({ hasText: '已保存' }).waitFor();
+  const both = await readConfig();
+  assert.equal(both.profiles.runway.videos.generate.poll.path, 'tasks/{id}');
+  assert.equal(both.profiles.runway.model, 'video-test');
+  assert.equal(both.profiles.runway.videos.generate.idempotency_header, 'Idempotency-Key');
+  await capture('saved-provider');
+  await button('编辑 my_api').click();
+  await button('测试此接口').click();
+  await field('测试能力').waitFor();
+  assert.equal(await field('测试能力').locator('option[value="video"]').count(), 0);
+  assert.equal(JSON.parse(await field('接口与模型').inputValue())[0], 'my_api');
+  await field('提示词').fill('scoped test draft');
+  await button('表单配置').click();
+  await button('编辑 runway').click();
+  await button('测试此接口').click();
+  assert.equal(JSON.parse(await field('接口与模型').inputValue())[0], 'runway');
+  assert.equal(await field('提示词').inputValue(), '');
+  await button('表单配置').click();
+  await button('编辑 my_api').click();
+  await button('测试此接口').click();
+  assert.equal(await field('提示词').inputValue(), 'scoped test draft');
+  await button('表单配置').click();
+  await button('接口 JSON').click();
+  const currentProfile = field('当前接口 JSON');
+  assert.deepEqual(JSON.parse(await currentProfile.inputValue()), both.profiles.my_api);
+  await currentProfile.fill('{');
+  await button('保存接口').click();
+  await page.getByRole('alert').filter({ hasText: 'JSON 格式有误' }).waitFor();
+  await currentProfile.fill(
+    JSON.stringify({ ...both.profiles.my_api, base_url: 'https://changed.example/v1' }),
+  );
+  await button('保存接口').click();
+  await answerConfirm('确认更改', false);
+  assert.deepEqual(await readConfig(), both);
+  both.profiles.my_api.timeout = 125;
+  await currentProfile.fill(JSON.stringify(both.profiles.my_api));
+  await button('保存接口').click();
+  await page.getByRole('status').filter({ hasText: '已保存 my_api' }).waitFor();
+  assert.deepEqual(await readConfig(), both);
+  await button('编辑 my_api').click();
+  await field('默认模型 ID').fill('pending');
+  await system('通用设置');
+  await field('视频目录').fill('generated/video');
+  await field('音频目录').fill('generated/audio');
+  await button('默认路由').click();
+  await field('全局默认接口').selectOption('runway');
+  await button('保存路由').click();
+  await page.getByRole('status').filter({ hasText: '默认路由已保存' }).waitFor();
+  both.default = 'runway';
+  assert.deepEqual(await readConfig(), both);
+  await button('通用设置').click();
+  assert.equal(await field('音频目录').inputValue(), 'generated/audio');
+  await button('保存设置').click();
+  await page.getByRole('status').filter({ hasText: '系统设置已保存' }).waitFor();
+  both.outputs = { video: 'generated/video', audio: 'generated/audio' };
+  assert.deepEqual(await readConfig(), both);
+  await button('接口配置').click();
+  assert.equal(await field('默认模型 ID').inputValue(), 'pending');
+  assert.equal(await button('保存接口').isEnabled(), true);
+  await button('测试接口').click();
+  await button('表单配置').click();
+  assert.equal(await field('默认模型 ID').inputValue(), 'pending');
+  await button('能力总览').click();
+  await button('接口配置').click();
+  assert.equal(await field('默认模型 ID').inputValue(), 'pending');
+  await button('接口 JSON').click();
+  await answerConfirm('放弃修改', false);
+  assert.equal(await field('默认模型 ID').inputValue(), 'pending');
+  const externalForm = { ...both, history_days: 16 };
+  await writeFile(config, JSON.stringify(externalForm));
+  await button('保存接口').click();
+  await page.getByRole('alert').filter({ hasText: '其他进程' }).waitFor();
+  assert.deepEqual(await readConfig(), externalForm);
+  await button('刷新工作区').click();
+  await page.getByText('草稿已保留', { exact: false }).waitFor();
+  await button('还原当前配置').click();
+  await answerConfirm('放弃修改');
+  await button('编辑 runway').click();
+  await button('删除接口').click();
+  await answerConfirm('删除接口');
+  await page.getByText('已删除 runway', { exact: false }).waitFor();
+  assert.deepEqual(Object.keys((await readConfig()).profiles), ['my_api']);
+  // 删除最后一个接口不会删除其他项目的历史，重建配置也要确认新的保留期。
+  const priorStore = new TaskStore(config);
+  try {
+    priorStore.record(
+      join(base, 'previous'),
+      { profile: 'my_api', action: 'image', count: 1, status: 'completed' },
+      16,
+    );
+  } finally {
+    priorStore.close();
+  }
+  await button('删除接口').click();
+  await answerConfirm('删除接口');
+  await page.getByText('已删除 my_api', { exact: false }).waitFor();
+  assert.ok(!existsSync(config));
+}

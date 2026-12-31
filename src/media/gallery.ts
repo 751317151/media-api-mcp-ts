@@ -1,13 +1,11 @@
-import { createHash } from 'node:crypto';
-import type { Dirent } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import { type Config, type Medium, outputFor } from '../core/config.js';
+import { watch } from 'node:fs';
+import { lstat } from 'node:fs/promises';
+import type { Config, Medium } from '../core/config.js';
 import { requireThat } from '../core/errors.js';
 import { GALLERY_PAGE_SIZE } from '../core/limits.js';
-import { outputFolder } from '../core/workspace.js';
 import { readTags } from '../tasks/directory.js';
 import { assetReference, mediaName } from './identity.js';
+import { type Entry, kinds, listing, pageStart } from './listing.js';
 
 export type GalleryOptions = {
   query?: string;
@@ -18,11 +16,10 @@ export type GalleryOptions = {
   cursor?: string;
   limit?: number;
   signal?: AbortSignal;
+  index?: GalleryIndex;
 };
 
-type Entry = { path: string; name: string; kind: Medium };
 type FileInfo = Entry & { bytes: number; modified: number };
-const kinds = ['image', 'video', 'audio'] as const;
 
 type Sort = NonNullable<GalleryOptions['sort']>;
 type Key = Pick<FileInfo, 'name' | 'kind' | 'bytes' | 'modified'>;
@@ -45,19 +42,6 @@ function readCursor(cursor: string, sort: Sort, scope: string, filter?: Medium):
     '素材筛选参数无效。',
   );
   return { name, kind, bytes: rank, modified: rank };
-}
-
-// 使用与排序相同的比较规则，定位第一个严格排在游标之后的条目。
-function pageStart<T>(items: T[], compare: (item: T) => number) {
-  let low = 0;
-  let high = items.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    const item = items[middle];
-    if (item !== undefined && compare(item) <= 0) low = middle + 1;
-    else high = middle;
-  }
-  return low;
 }
 
 function compareName(a: Pick<Entry, 'kind' | 'name'>, b: Pick<Entry, 'kind' | 'name'>) {
@@ -91,43 +75,76 @@ async function metadata(entries: Entry[], signal?: AbortSignal) {
   return results.filter(Boolean);
 }
 
+// 每个控制台只保留一份短期排序结果。目录监听仅负责让缓存提前失效，
+// 每次翻页仍检查目录、所有匹配文件名和当前页的元数据，不缓存标签或文件内容。
+export class GalleryIndex {
+  private current?: { key: string; entries: Entry[]; files: FileInfo[] };
+  private controller?: AbortController;
+  private timer?: NodeJS.Timeout;
+
+  clear() {
+    this.current = undefined;
+    clearTimeout(this.timer);
+    this.controller?.abort();
+    this.controller = undefined;
+  }
+
+  async lookup(key: string, entries: Entry[], after: Key, sort: Sort, limit: number, signal?: AbortSignal) {
+    const cached = this.current;
+    if (
+      !cached ||
+      cached.key !== key ||
+      entries.length !== cached.entries.length ||
+      !entries.every((item, i) => item.path === cached.entries[i]?.path)
+    )
+      return;
+    const offset = pageStart(cached.files, (file) => compareFiles(file, after, sort));
+    const batch = cached.files.slice(offset, offset + limit);
+    const page = await metadata(batch, signal);
+    if (
+      this.current === cached &&
+      page.length === batch.length &&
+      page.every((file, i) => file.bytes === batch[i]?.bytes && file.modified === batch[i]?.modified)
+    )
+      return { offset, page };
+  }
+
+  // 先监听再读取，扫描时发生变更或切换查询时，旧请求不能写回索引。
+  begin(key: string, entries: Entry[], directories: Set<string>, limit: number) {
+    this.clear();
+    if (entries.length <= limit || entries.length > 50000) return;
+    const controller = new AbortController();
+    this.controller = controller;
+    const invalidate = () => {
+      if (this.controller === controller) this.clear();
+    };
+    try {
+      for (const dir of directories)
+        watch(dir, { persistent: false, signal: controller.signal }, invalidate).once('error', invalidate);
+    } catch {
+      invalidate();
+      return;
+    }
+    this.timer = setTimeout(invalidate, 30000).unref();
+    return (files?: FileInfo[]) => {
+      if (controller.signal.aborted) return;
+      if (!files || files.length !== entries.length) {
+        invalidate();
+        return;
+      }
+      this.current = { key, entries, files };
+    };
+  }
+}
+
 export async function gallery(root: string, cfg: Config, config: string, options: GalleryOptions = {}) {
-  const { kind, tag, sort = 'newest', signal } = options;
-  const needle = options.query?.trim().toLowerCase() ?? '';
-  const types = kind ? [kind] : kinds;
-  // 翻页可以调整页长，但切换筛选或输出目录后必须从第一页开始。
-  const scope = createHash('sha256')
-    .update(JSON.stringify([root, kind, needle, tag, types.map((type) => outputFor(cfg, type))]))
-    .digest('hex');
+  const { kind, sort = 'newest', signal } = options;
+  const { scope, scan } = listing(root, cfg, options);
   const after = options.cursor === undefined ? undefined : readCursor(options.cursor, sort, scope, kind);
   let offset = Math.max(0, options.offset ?? 0);
   const limit = Math.min(500, Math.max(1, options.limit ?? GALLERY_PAGE_SIZE));
-  const tags = readTags(config, root);
-  const folders = new Map<string, Dirent[]>();
-  const seen = new Set<string>();
-  const entries: Entry[] = [];
-  for (const type of types) {
-    signal?.throwIfAborted();
-    const dir = await outputFolder(root, outputFor(cfg, type), false);
-    let files = folders.get(dir);
-    if (!files) {
-      files = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
-      });
-      folders.set(dir, files);
-    }
-    for (const file of files) {
-      const name = file.name;
-      if (!file.isFile() || !mediaName(name, type)) continue;
-      const path = join(dir, name);
-      if (seen.has(path)) continue;
-      seen.add(path);
-      if (needle && !name.toLowerCase().includes(needle)) continue;
-      if (tag && !tags.get(assetReference(root, path, type).asset_id)?.includes(tag)) continue;
-      entries.push({ path, name, kind: type });
-    }
-  }
+  const tags = readTags(config, root, undefined, cfg);
+  const { entries, total: all, directories } = await scan(tags, signal);
   let page: FileInfo[] = [];
   let missing = 0;
   if (sort === 'name') {
@@ -143,11 +160,22 @@ export async function gallery(root: string, cfg: Config, config: string, options
       missing += batch.length - files.length;
     }
   } else {
-    const files = await metadata(entries, signal);
-    missing = entries.length - files.length;
-    files.sort((a, b) => compareFiles(a, b, sort));
-    if (after) offset = pageStart(files, (file) => compareFiles(file, after, sort));
-    page = files.slice(offset, offset + limit);
+    const key = `${sort}:${scope}`;
+    const cached = after && (await options.index?.lookup(key, entries, after, sort, limit, signal));
+    if (cached) {
+      ({ offset, page } = cached);
+    } else {
+      const publish = options.index?.begin(key, entries, directories, limit);
+      const files = await metadata(entries, signal).catch((error) => {
+        publish?.();
+        throw error;
+      });
+      missing = entries.length - files.length;
+      files.sort((a, b) => compareFiles(a, b, sort));
+      publish?.(files);
+      if (after) offset = pageStart(files, (file) => compareFiles(file, after, sort));
+      page = files.slice(offset, offset + limit);
+    }
   }
   const total = entries.length - missing;
   const last = offset + page.length < total ? page.at(-1) : undefined;
@@ -157,7 +185,7 @@ export async function gallery(root: string, cfg: Config, config: string, options
       return { ...item, asset_id, tags: tags.get(asset_id) ?? [] };
     }),
     total,
-    all_total: seen.size - missing,
+    all_total: all - missing,
     next_offset: last ? offset + page.length : null,
     next_cursor: last
       ? [

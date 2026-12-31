@@ -31,6 +31,7 @@ import { localeFrom, localize, runWithLocale, translate } from './core/locale.js
 import { testWebdav, updateWebdav, webdavForm } from './core/webdav-settings.js';
 import type { Gateway } from './gateway.js';
 import { mediaName } from './media/catalog.js';
+import type { GalleryIndex } from './media/gallery.js';
 import { effectiveDuration } from './providers/adapter.js';
 import { modelLookup, providerModels } from './providers/models.js';
 import { presetConfig, presets } from './providers/presets.js';
@@ -54,6 +55,7 @@ export type ConsoleHandlerOptions = {
   gateway: Gateway;
   roots: string[];
   auto: WebDavAutoSync;
+  index: GalleryIndex;
 };
 
 // 创建控制台 HTTP 请求处理器：负责安全响应头、来源校验、鉴权、路由分发和错误映射。
@@ -65,6 +67,7 @@ export function createHandler({
   gateway,
   roots,
   auto,
+  index,
 }: ConsoleHandlerOptions) {
   let saving = false;
   let generating = false;
@@ -392,6 +395,7 @@ export function createHandler({
           res.once('close', () => stop.abort());
           if (res.destroyed) return;
           const result = await gallery(root, await loadConfig(path), path, {
+            index,
             signal: stop.signal,
             query: params.get('query') ?? undefined,
             kind: kind as Medium | undefined,

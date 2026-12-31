@@ -1,12 +1,13 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type Config, type Medium, outputFor } from '../core/config.js';
+import { type Config, outputFor } from '../core/config.js';
 import { fail, requireThat } from '../core/errors.js';
 import { outputFolder } from '../core/workspace.js';
 import { inspectFile } from './files.js';
-
 import { assetReference, mediaName, versionOf } from './identity.js';
+import { type AssetFilter, type Entry, listing, pageStart } from './listing.js';
 
+export type { AssetFilter } from './listing.js';
 export { assetReference, mediaName };
 
 const unavailable = 'No matching published asset in this project. Check media_list_assets.';
@@ -16,7 +17,7 @@ function resolveAsset(root: string, cfg: Config, id: string) {
     prefix === 'asset' &&
       (kind === 'image' || kind === 'video' || kind === 'audio') &&
       name &&
-      mediaName(name, kind),
+      mediaName(name, kind, cfg),
     unavailable,
   );
   const path = join(root, outputFor(cfg, kind), name);
@@ -32,55 +33,55 @@ export function imageReference(root: string, cfg: Config, value: string) {
   return asset.relative_path;
 }
 
-export interface AssetFilter {
-  kind?: Medium;
-  query?: string;
-  tag?: string;
-  date_from?: string;
-  date_to?: string;
-  offset?: number;
-  limit?: number;
+function comparePublished(a: Entry, b: Entry) {
+  return b.name.localeCompare(a.name) || b.path.localeCompare(a.path);
 }
 
 export async function listAssets(
   root: string,
   cfg: Config,
-  { kind, query, tag, date_from, date_to, offset = 0, limit = 20 }: AssetFilter,
+  filter: AssetFilter,
   labels = new Map<string, string[]>(),
+  signal?: AbortSignal,
 ) {
-  const from = date_from?.replaceAll('-', '');
-  const to = date_to?.replaceAll('-', '');
-  requireThat(!from || !to || from <= to, 'date_to must be on or after date_from.', 'date_to');
-  const found = new Map<string, { kind: Medium; name: string; path: string }>();
-  for (const type of ['image', 'video', 'audio'] as const) {
-    if (kind && type !== kind) continue;
-    const dir = await outputFolder(root, outputFor(cfg, type), false);
-    const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === 'ENOENT') return [];
-      throw e;
-    });
-    for (const entry of entries) {
-      const name = entry.name;
-      if (!entry.isFile() || !mediaName(name, type) || (query && !name.includes(query))) continue;
-      const day = name.slice(0, 8);
-      if ((from && day < from) || (to && day > to)) continue;
-      const path = join(dir, name);
-      if (!found.has(path)) found.set(path, { kind: type, name, path });
-    }
+  const { date_from, date_to, kind, cursor, limit = 20 } = filter;
+  requireThat(
+    !date_from || !date_to || date_from <= date_to,
+    'date_to must be on or after date_from.',
+    'date_to',
+  );
+  const { scope, scan } = listing(root, cfg, filter);
+  let after: Entry | undefined;
+  if (cursor !== undefined) {
+    const [order, type, name, savedScope, ...extra] = cursor.split(':');
+    requireThat(
+      order === 'published' &&
+        (type === 'image' || type === 'video' || type === 'audio') &&
+        (!kind || kind === type) &&
+        name &&
+        mediaName(name, type, cfg) &&
+        savedScope === scope &&
+        !extra.length,
+      'Invalid asset cursor. Start again with the same project and filters.',
+      'cursor',
+    );
+    // 只用于比较同名文件，不从游标读取文件，也不要求上一页的最后一项仍存在。
+    after = { name, kind: type, path: join(root, outputFor(cfg, type), name) };
   }
-  const ordered = [...found.values()]
-    .filter(
-      (item) => !tag || labels.get(assetReference(root, item.path, item.kind).asset_id)?.includes(tag),
-    )
-    .sort((a, b) => b.name.localeCompare(a.name) || b.path.localeCompare(a.path));
-  const items = ordered.slice(offset, offset + limit).map(({ path, ...item }) => {
+  const { entries } = await scan(labels, signal);
+  const ordered = entries.sort(comparePublished);
+  const offset = after ? pageStart(ordered, (item) => comparePublished(item, after)) : (filter.offset ?? 0);
+  const page = ordered.slice(offset, offset + limit);
+  const items = page.map(({ path, ...item }) => {
     const ref = assetReference(root, path, item.kind);
     return { ...item, ...ref, tags: labels.get(ref.asset_id) ?? [] };
   });
+  const last = offset + page.length < ordered.length ? page.at(-1) : undefined;
   return {
     items,
     total: ordered.length,
-    next_offset: offset + limit < ordered.length ? offset + limit : null,
+    next_offset: last ? offset + page.length : null,
+    next_cursor: last ? ['published', last.kind, last.name, scope].join(':') : null,
   };
 }
 

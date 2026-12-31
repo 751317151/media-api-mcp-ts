@@ -377,6 +377,7 @@ describe('offline discovery and paid-call preflight', () => {
       items: [],
       total: 0,
       next_offset: null,
+      next_cursor: null,
     });
     expect(await readdir(root)).toEqual([]);
     await writeFile(join(root, 'ref.png'), png);

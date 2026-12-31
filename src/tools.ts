@@ -126,7 +126,13 @@ export const inputs = {
       .min(1)
       .max(128)
       .optional()
-      .describe('Published filename substring, e.g. a UTC date YYYYMMDD.'),
+      .describe('Case-insensitive published filename substring, e.g. a UTC date YYYYMMDD.'),
+    cursor: z
+      .string()
+      .min(1)
+      .max(512)
+      .optional()
+      .describe('Pass next_cursor with the same filters. Takes precedence over offset.'),
     ...page,
     tag: tag.optional(),
   }),
@@ -217,7 +223,7 @@ const descriptions: Record<ToolName, string> = {
   media_set_asset_tags:
     'Replace local tags for an existing project asset. Supply up to 16 non-sensitive labels or [] to clear. Does not modify or upload the file.',
   media_list_assets:
-    'List generated files in configured project output folders by filename (UTC timestamp descending). Filter by exact tag, kind, inclusive UTC publication dates or filename substring. Reuse image asset_id or relative_path only with upload permission.',
+    'List generated files in configured project output folders by filename (UTC timestamp descending). Filter by exact tag, kind, inclusive UTC publication dates or case-insensitive filename substring. Prefer next_cursor for subsequent pages. Reuse image asset_id or relative_path only with upload permission.',
   media_get_asset:
     'Inspect a published project asset by asset_id, including verified direct provenance, ordered input references and duration_seconds when available. Set preview=true to receive a small JPEG for images. Offline.',
   media_validate_request:

@@ -9,6 +9,7 @@ import { translate } from './core/locale.js';
 import { listenLoopback } from './core/loopback.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
+import { GalleryIndex } from './media/gallery.js';
 import { WebDavAutoSync } from './webdav-auto.js';
 
 // 让 core/errors 的 fail/requireThat 在控制台请求中按当前请求语言输出。
@@ -27,9 +28,13 @@ export async function consoleServer(
   const gateway = new Gateway();
   const roots = [pathToFileURL(root).href];
   const auto = new WebDavAutoSync(path);
-  const server = createServer(createHandler({ root, path, assets, expected, gateway, roots, auto }));
+  const index = new GalleryIndex();
+  const server = createServer(createHandler({ root, path, assets, expected, gateway, roots, auto, index }));
   const boundPort = await listenLoopback(server, port);
-  server.once('close', () => auto.stop());
+  server.once('close', () => {
+    index.clear();
+    auto.stop();
+  });
   await auto.check();
   return { server, url: `http://127.0.0.1:${boundPort}/#${token}` };
 }
