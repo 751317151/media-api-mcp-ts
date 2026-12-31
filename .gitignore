@@ -11,6 +11,7 @@ config.json.bak
 config.json.lock
 *.webdav-settings.json
 *.webdav.json
+*.webdav.lock
 *.sqlite*
 *.part
 art_source/

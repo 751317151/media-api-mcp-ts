@@ -16,6 +16,7 @@ const app = join(base, 'clean install');
 const ws = join(base, 'Sample 工作区');
 const config = join(base, 'settings', 'config.json');
 const env = { ...process.env, MEDIA_API_CONFIG: config };
+for (const key of Object.keys(env)) if (key.startsWith('MEDIA_API_WEBDAV_')) delete env[key];
 const opts = { cwd: app, env, timeout: 180000, windowsHide: true };
 let local;
 try {

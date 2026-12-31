@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -197,6 +198,28 @@ describe('CLI', () => {
     expect(await readFile(`${config}.bak`, 'utf8')).toBe(JSON.stringify(cfg));
     await expect(readFile(`${config}.webdav.json`)).rejects.toMatchObject({ code: 'ENOENT' });
   });
+  it('registers only the names of active WebDAV settings with Codex', async () => {
+    const { config } = await sandbox();
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    const { info } = capture();
+    const values = {
+      MEDIA_API_WEBDAV_USER: 'private-user',
+      MEDIA_API_WEBDAV_PASSWORD: 'private-password',
+      MEDIA_API_WEBDAV_PATH: 'private-file.json',
+      MEDIA_API_WEBDAV_AUTO_PULL: 'false',
+      MEDIA_API_WEBDAV_AUTO_PUSH: '1',
+      MEDIA_API_WEBDAV_INTERVAL_MINUTES: '137',
+    };
+    for (const [key, value] of Object.entries(values)) vi.stubEnv(key, value);
+    expect(await main(['client-config', 'codex'])).toBe(0);
+    expect(info.mock.calls.at(-1)?.[0]).not.toContain('MEDIA_API_WEBDAV_');
+    vi.stubEnv('MEDIA_API_WEBDAV_URL', 'https://private.example/dav');
+    vi.stubEnv('MEDIA_API_WEBDAV_UNKNOWN', 'private-unknown');
+    expect(await main(['client-config', 'codex'])).toBe(0);
+    const printed = String(info.mock.calls.at(-1)?.[0]);
+    for (const name of ['MEDIA_API_WEBDAV_URL', ...Object.keys(values)]) expect(printed).toContain(name);
+    expect(printed).not.toMatch(/private|MEDIA_API_WEBDAV_UNKNOWN/);
+  });
   it('renders configuration for Codex and generic clients and exports schema', async () => {
     const { base, config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);
@@ -226,6 +249,81 @@ describe('CLI', () => {
   });
 });
 describe('actual MCP protocol', () => {
+  it('loads WebDAV before the first HTTP tool call on a new device', async () => {
+    const { config, root } = await sandbox();
+    const text = JSON.stringify(starter('https://studio.example/v1', 'http-sync', 'studio', 'none'));
+    const dav = await davServer({ text });
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    vi.stubEnv('MEDIA_API_WEBDAV_URL', dav.url);
+    vi.stubEnv('MEDIA_API_WEBDAV_PATH', 'config.json');
+    const token = randomBytes(32).toString('hex');
+    const server = await httpServer(root, 0, token);
+    const client = new Client({ name: 'test', version: '1.0' });
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw Error('no address');
+      const url = new URL(`http://127.0.0.1:${address.port}/mcp`);
+      const headers = { Authorization: `Bearer ${token}` };
+      await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
+      const models = await client.callTool({ name: 'media_list_models', arguments: {} });
+      expect(models.structuredContent).toMatchObject({
+        models: expect.arrayContaining([expect.objectContaining({ model: 'http-sync' })]),
+      });
+      expect(await readFile(config, 'utf8')).toBe(text);
+      expect(dav.state.puts).toHaveLength(0);
+    } finally {
+      await client.close();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+  it('negotiates stdio while a startup pull is pending and waits for it before listing models', async () => {
+    const { config, base } = await sandbox();
+    const downloading = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const text = JSON.stringify(starter('https://studio.example/v1', 'stdio-sync', 'studio', 'none'));
+    const dav = await davServer({
+      text,
+      beforeGet: () => {
+        downloading.resolve();
+        return finish.promise;
+      },
+    });
+    const client = new Client({ name: 'test', version: '1.0' });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        '--import',
+        import.meta.resolve('tsx'),
+        fileURLToPath(new URL('../src/cli.ts', import.meta.url)),
+        'serve',
+      ],
+      cwd: base,
+      env: {
+        MEDIA_API_CONFIG: config,
+        MEDIA_API_WEBDAV_URL: dav.url,
+        MEDIA_API_WEBDAV_PATH: 'config.json',
+      },
+    });
+    try {
+      await client.connect(transport);
+      await downloading.promise;
+      expect((await client.listTools()).tools).toHaveLength(toolList.length);
+      const first = client.callTool({ name: 'media_list_models', arguments: {} });
+      // 同一条连接后发的工具清单也应在传输完成前返回。
+      await client.listTools();
+      await expect(readFile(config, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      finish.resolve();
+      expect((await first).structuredContent).toMatchObject({
+        models: expect.arrayContaining([expect.objectContaining({ model: 'stdio-sync' })]),
+      });
+      expect(await readFile(config, 'utf8')).toBe(text);
+      expect(dav.state.puts).toHaveLength(0);
+    } finally {
+      finish.resolve();
+      await client.close();
+    }
+  });
   it('negotiates tools before configuration and refuses an inaccessible roots capability', async () => {
     const { config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);

@@ -211,6 +211,19 @@ You can keep `config.json` in a WebDAV folder and reuse it on another device. Op
 3. Choose **Save WebDAV settings**. The console and CLI share the connection. The URL, path and username are stored alongside your configuration in `config.json.webdav-settings.json`. The password is stored only in the system credential store. You can reuse it by leaving the field blank when the URL, path and username are unchanged. Re-enter it after changing any of these fields.
 4. Upload, pull or refresh status manually. Save or reset any connection edits first. **Remove connection** asks for confirmation and removes the local settings and stored password. Sync and restore apply only to the media configuration. Connection settings, stored credentials and media files stay on this device.
 
+**Auto-pull and auto-push are both on by default.** You can turn either off. Saving a connection, starting the console or an MCP server (stdio or HTTP), and reopening the console trigger a check. Running services check every 5 minutes by default. The console combines consecutive saves into one check 3 seconds after the last save. Network errors leave the local file in place. Retries start after 15 seconds and back off up to the configured interval.
+
+| Change since the last sync | Automatic action |
+| --- | --- |
+| Only the remote copy changed | Back up the local file and pull. Unsaved edits remain in the form. If a draft is marked stale, copy your edits before resetting it |
+| Only the local copy changed | Upload with the verified strong ETag. Stop if the remote version changes |
+| Both changed | Keep both copies. Select **Resolve sync conflict**, review the changes, then pull or confirm a forced upload |
+| No local file | Pull on a new device. If a `.bak` remains after removing the last profile, pull manually or restore the backup |
+| No remote file | Choose **Upload to WebDAV** to create it |
+| Both exist without a shared record or strong ETag | Review the copies and sync manually |
+
+Version checks use the local SHA-256 revision and remote strong ETag, so clocks can differ. Review the remote configuration and pull manually if a pull could prune history or bind an existing environment key to a new endpoint. Turn off both directions for manual sync only.
+
 If you already use environment variables or the credential store is unavailable, use the settings below. When `MEDIA_API_WEBDAV_URL` is set, the environment takes precedence as a group and the form becomes read-only. Unset it and restart the console to edit the local connection. Passwords never appear in browser responses, configuration files or sync records.
 
 | Variable | Description |
@@ -218,6 +231,8 @@ If you already use environment variables or the credential store is unavailable,
 | `MEDIA_API_WEBDAV_URL` | Remote root URL. HTTPS is required except for loopback hosts (`127.0.0.1`, `localhost`, `::1`). Username, password, query and fragment are rejected |
 | `MEDIA_API_WEBDAV_USER`, `MEDIA_API_WEBDAV_PASSWORD` | Optional Basic authentication pair; set both or neither |
 | `MEDIA_API_WEBDAV_PATH` | Optional remote file path, defaulting to `media-api-mcp-ts-config.json`; segments are URL-encoded and `.`/`..`/empty segments are rejected |
+| `MEDIA_API_WEBDAV_AUTO_PULL`, `MEDIA_API_WEBDAV_AUTO_PUSH` | Independent switches. Both default to on. Use `1` or `true` to enable and `0` or `false` to disable |
+| `MEDIA_API_WEBDAV_INTERVAL_MINUTES` | Check interval in whole minutes, 1–1440. Defaults to 5 |
 
 ```shell
 node dist/cli.js webdav status
@@ -229,7 +244,7 @@ Each remote request times out after 15 seconds. Redirects are refused.
 
 - **Upload** sends the saved file and keeps draft edits, including edits made during the upload. Creation uses `If-None-Match: *` and updates use `If-Match`.
 - **Before overwriting an existing remote file**, check both copies. Upload pauses when the local record is missing or outdated, the target changed, the remote version changed, or a strong ETag is unavailable. To authorize replacement, confirm in the console or run `node dist/cli.js webdav push --force`. Without a strong ETag, the server can check only that the remote file still exists. Concurrent edits may be overwritten.
-- **Pull** discards the current draft and replaces the local file. Both the console and CLI check the actual byte count, UTF-8 encoding, JSON and configuration structure first. A file over 4 MiB or a validation error leaves the configuration, backup and sync record untouched. The previous configuration is saved in `config.json.bak`.
+- **Manual pull** replaces the local file and discards drafts after confirmation in the console. Both the console and CLI check the actual byte count, UTF-8 encoding, JSON and configuration structure first. A file over 4 MiB or a validation error leaves the configuration, backup and sync record untouched. The previous configuration is saved in `config.json.bak`.
 - **When a pull could clear history**, the console asks for a separate confirmation. The CLI stops and prints a confirmation token. Review the retention period, then replace `<token>` in `node dist/cli.js webdav pull --confirm-history <token>` with the printed value. The token applies to the local path and both reviewed file contents. If either changes, pull again and review the new versions. This works without an ETag. Uploading with `--force` cannot bypass the pull confirmation.
 - **Sync status** compares the target URL, path, strong ETag and local revision against `config.json.webdav.json`. Both versions must match. If the transfer succeeds but saving the record or refreshing status fails, check both copies before trying again.
 

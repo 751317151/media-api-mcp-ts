@@ -45,6 +45,8 @@ export async function davServer(
     headStatus?: number;
     getStatus?: number;
     headAfterPut?: number;
+    beforeGet?: () => Promise<void>;
+    beforePut?: () => Promise<void>;
     getBytes?: Buffer;
     chunked?: boolean;
     noEtag?: boolean;
@@ -101,6 +103,7 @@ export async function davServer(
       return;
     }
     if (req.method === 'GET') {
+      await options.beforeGet?.();
       if (options.getBytes) {
         res.end(options.getBytes);
         return;
@@ -124,6 +127,7 @@ export async function davServer(
       return;
     }
     if (req.method === 'PUT') {
+      await options.beforePut?.();
       const ifMatch = req.headers['if-match'] as string | undefined;
       const ifNoneMatch = req.headers['if-none-match'] as string | undefined;
       if (ifNoneMatch === '*' && state.text !== null) {

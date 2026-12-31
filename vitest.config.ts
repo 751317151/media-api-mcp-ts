@@ -7,6 +7,7 @@ export default defineConfig({
   server: { fs: { allow: [project] } },
   test: {
     root: project,
+    setupFiles: ['./tests/setup.ts'],
     testTimeout: 15000,
     coverage: {
       provider: 'v8',

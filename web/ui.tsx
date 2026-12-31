@@ -1,6 +1,10 @@
 import { Image, Video, Volume2 } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import example from '../examples/multimedia.json';
+import type { AutoStatus, WebDavStatus } from '../src/core/webdav-plan.js';
+
+export type { WebDavStatus } from '../src/core/webdav-plan.js';
+
 import { locale, tr } from './i18n.js';
 import type { Usage } from './pricing.js';
 import { labels as capabilityLabels, type Document, type Op } from './profile.js';
@@ -53,17 +57,6 @@ export type Save = (
     confirm_history?: boolean;
   },
 ) => Promise<State>;
-export type WebDavStatus = {
-  configured: boolean;
-  url?: string;
-  path?: string;
-  exists?: boolean;
-  etag?: string | null;
-  modified?: string | null;
-  bytes?: number | null;
-  synced?: boolean;
-  error?: string;
-};
 export type ActivityQuery = { status: string; offset: number; history_offset: number };
 export type State = {
   root: string;
@@ -92,6 +85,7 @@ export type State = {
   usage?: Usage;
   history: { items: HistoryRow[]; total: number; priced: number; estimated_usd: number; offset: number };
   webdav?: WebDavStatus;
+  auto_sync?: AutoStatus;
 };
 
 export const labels: Record<string, string> = capabilityLabels;

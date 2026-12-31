@@ -25,6 +25,7 @@ import { type Reference, useTestState } from './studio-shared.js';
 import { SubmissionPanel, useSubmission } from './submission.js';
 import { cycleTheme, initTheme, subscribe as subscribeTheme, themeSnapshot } from './theme.js';
 import { type ActivityQuery, rootName, type Save, type State } from './ui.js';
+import { useAutoStatus } from './webdav-status.js';
 import './styles.css';
 import './profiles.css';
 import './models.css';
@@ -85,6 +86,7 @@ function App() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [openSync, setOpenSync] = useState(0);
   const [activityTick, setActivityTick] = useState(0);
   const [activityQuery, setActivityQuery] = useState<ActivityQuery>({
     status: 'all',
@@ -104,6 +106,7 @@ function App() {
   const [studioSeen, setStudioSeen] = useState(page === 'studio');
   const submission = useSubmission(data, page === 'activity' || page === 'studio');
   const latestRead = useRef(0);
+  const autoChanged = useAutoStatus(data, setData, busy, latestRead, setRefresh);
   const readFailures = useRef(0);
   const [failureCount, setFailureCount] = useState(0);
   const clearFailures = useCallback(() => {
@@ -359,6 +362,21 @@ function App() {
             {error}
           </p>
         )}
+        {data?.auto_sync?.result === 'conflict' && (
+          <div className="notice error sync-conflict" role="alert">
+            <span>{tr('WebDAV 同步冲突，已保留本机和远端配置。')}</span>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setPage('settings');
+                setOpenSync((n) => n + 1);
+              }}
+            >
+              {tr('处理同步冲突')}
+            </button>
+          </div>
+        )}
         {data && (configSeen || page === 'config' || page === 'studio' || page === 'settings') && (
           <div hidden={page !== 'config' && page !== 'studio' && page !== 'settings'}>
             <Suspense fallback={<p className="loading">{tr('正在载入配置界面…')}</p>}>
@@ -367,6 +385,8 @@ function App() {
                 save={save}
                 restore={restore}
                 webdav={webdavAction}
+                openSync={openSync}
+                autoChanged={autoChanged}
                 testing={page === 'studio'}
                 system={page === 'settings'}
                 onTest={(active, name) => {

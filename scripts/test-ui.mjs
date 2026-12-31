@@ -112,7 +112,8 @@ try {
     provider.listen(0, '127.0.0.1', resolve);
   });
   await dav.listen();
-  for (const key of ['URL', 'USER', 'PASSWORD', 'PATH']) delete process.env[`MEDIA_API_WEBDAV_${key}`];
+  for (const key of Object.keys(process.env))
+    if (key.startsWith('MEDIA_API_WEBDAV_')) delete process.env[key];
 
   mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
@@ -179,7 +180,13 @@ try {
   const davPath = page.getByLabel('远端文件路径', { exact: true });
   const davUser = page.getByLabel('WebDAV 用户名', { exact: true });
   const davPassword = page.getByLabel('WebDAV 密码', { exact: true });
+  const autoPull = page.getByRole('checkbox', { name: '自动拉取' });
+  const autoPush = page.getByRole('checkbox', { name: '自动推送' });
+  const autoInterval = page.getByLabel('检查间隔（分钟）', { exact: true });
   await davUrlInput.waitFor();
+  assert.ok(await autoPull.isChecked());
+  assert.ok(await autoPush.isChecked());
+  assert.equal(await autoInterval.inputValue(), '5');
   assert.equal(await davPath.inputValue(), 'media-api-mcp-ts-config.json');
   assert.equal(await davPassword.getAttribute('type'), 'password');
   await davUrlInput.fill(davUrl);
@@ -218,6 +225,13 @@ try {
   assert.equal(await davUrlInput.inputValue(), '');
   await davUrlInput.fill(davUrl);
   await davPath.fill('ui-config.json');
+  await autoInterval.fill('0');
+  await button('保存 WebDAV 设置').click();
+  assert.ok(await autoInterval.evaluate((input) => input.validity.rangeUnderflow));
+  assert.ok(!existsSync(`${config}.webdav-settings.json`));
+  await autoInterval.fill('2');
+  await autoPush.uncheck();
+  await autoPull.uncheck();
   await button('保存 WebDAV 设置').click();
   await page.getByText(davTarget, { exact: true }).waitFor();
   await page.setViewportSize({ width: 1366, height: 940 });
@@ -226,6 +240,9 @@ try {
   await page.getByText(davTarget, { exact: true }).waitFor();
   assert.equal(await davPath.inputValue(), 'ui-config.json');
   assert.equal(await davPassword.inputValue(), '');
+  assert.equal(await autoInterval.inputValue(), '2');
+  assert.ok(!(await autoPull.isChecked()));
+  assert.ok(!(await autoPush.isChecked()));
   await davPath.fill('next.json');
   assert.ok(await button('从 WebDAV 拉取').isDisabled());
   await button('刷新 WebDAV 状态').click();
@@ -586,6 +603,7 @@ try {
   await page.locator('.webdav-panel').getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), draft);
   await page.getByText('已与远端同步。', { exact: false }).waitFor();
+  await page.getByText('上次同步', { exact: true }).waitFor();
   assert.equal(await editor.inputValue(), unsavedJson);
   const remoteConfig = { ...example, history_days: 31 };
   davState.text = JSON.stringify(remoteConfig);
@@ -1513,6 +1531,10 @@ try {
   await button('System settings').click();
   await button('WebDAV sync').click();
   await page.getByLabel('WebDAV URL', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Check interval (minutes)').inputValue(), '2');
+  assert.ok(!(await page.getByRole('checkbox', { name: 'Auto-pull' }).isChecked()));
+  assert.ok(!(await page.getByRole('checkbox', { name: 'Auto-push' }).isChecked()));
+  await page.getByText('Last sync', { exact: true }).waitFor();
   await page.setViewportSize({ width: 320, height: 720 });
   await capture('webdav-mobile-en');
   await page.setViewportSize({ width: 1290, height: 900 });
@@ -1533,6 +1555,47 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await page.getByRole('button', { name: '切换主题' }).click();
   assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'system');
+  // 恢复双向同步，模拟另一台电脑更新远端，再次打开后应只拉取，草稿不能被轮询丢弃。
+  await system('WebDAV 同步');
+  await autoPull.check();
+  await autoPush.check();
+  await button('保存 WebDAV 设置').click();
+  await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
+  await page.getByText('已与远端同步。', { exact: false }).waitFor();
+  assert.deepEqual(JSON.parse(davState.text), externalBudget);
+  const latest = { ...externalBudget, max_concurrency: 12 };
+  davState.text = JSON.stringify(latest);
+  davState.etag = '"another-device"';
+  const versionBefore = davState.version;
+  await page.reload();
+  await system('通用设置');
+  await page.waitForFunction(
+    () => document.querySelector('input[aria-label="进程并发数"]')?.value === '12',
+  );
+  assert.equal(davState.version, versionBefore);
+  assert.deepEqual(await readConfig(), latest);
+  await field('进程并发数').fill('13');
+  await button('保存设置').click();
+  await page.getByText('系统设置已保存。', { exact: true }).waitFor();
+  await button('WebDAV 同步').click();
+  await page.getByText('已自动推送本机配置。', { exact: true }).waitFor({ timeout: 12000 });
+  assert.equal(JSON.parse(davState.text).max_concurrency, 13);
+  assert.equal(davState.version, versionBefore + 1);
+  await writeFile(config, JSON.stringify({ ...latest, max_concurrency: 14 }));
+  davState.text = JSON.stringify({ ...latest, max_concurrency: 15 });
+  davState.etag = '"conflicting-device"';
+  await page.reload();
+  await button('处理同步冲突').click();
+  await page.getByText('两端都已修改。自动同步已暂停，请选择保留哪一份配置。', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await capture('sync-conflict-mobile');
+  await page.setViewportSize({ width: 1290, height: 900 });
+  assert.equal((await readConfig()).max_concurrency, 14);
+  assert.equal(JSON.parse(davState.text).max_concurrency, 15);
+  await autoPull.uncheck();
+  await autoPush.uncheck();
+  await button('保存 WebDAV 设置').click();
+  await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
   // 环境变量配置只读，进入普通设置页不请求远端。
   process.env.MEDIA_API_WEBDAV_URL = davUrl;
   process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';

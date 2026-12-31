@@ -763,6 +763,47 @@ export const en: Record<string, string> = {
   '保存 WebDAV 设置': 'Save WebDAV settings',
   测试连接: 'Test connection',
   还原连接: 'Reset changes',
+  自动同步: 'Automatic sync',
+  自动拉取: 'Auto-pull',
+  自动推送: 'Auto-push',
+  '检查间隔（分钟）': 'Check interval (minutes)',
+  '服务启动、打开控制台和定时检查时比较两端版本。两端都修改时，保留各自的配置。':
+    'Versions are checked at startup, when you open the console and at the interval below. If both copies changed, both are kept.',
+  '间隔可设为 1–1440 分钟。开启推送后，连续保存会在最后一次保存 3 秒后合并上传。':
+    'Enter 1–1440 minutes. Auto-push combines consecutive saves into one upload 3 seconds after the last save.',
+  '自动同步已关闭，仅手动上传或拉取。': 'Automatic sync is off. Upload or pull manually.',
+  '本机没有配置时，保存连接后将自动拉取已有的远端配置。':
+    'If there is no local configuration, saving the connection will pull an existing remote copy.',
+  'WebDAV 同步冲突，已保留本机和远端配置。': 'WebDAV sync conflict. Both copies have been kept.',
+  处理同步冲突: 'Resolve sync conflict',
+  '首次同步请点击“上传到 WebDAV”创建远端文件。':
+    'Select “Upload to WebDAV” to create the remote file for the first sync.',
+  '本机只保留了备份。需要恢复配置时，请手动拉取或还原备份。':
+    'Only a backup remains on this device. Pull manually or restore the backup to recover the configuration.',
+  '两端已有配置，但没有共同的同步记录。请先选择拉取或上传。':
+    'Both copies exist with no shared sync record. Choose which copy to keep by pulling or uploading.',
+  '两端都已修改。自动同步已暂停，请选择保留哪一份配置。':
+    'Both copies changed. Automatic sync is paused until you choose which copy to keep.',
+  '远端版本无法核实。请手动同步并检查服务是否支持强 ETag。':
+    'The remote version could not be verified. Sync manually and check whether the server supports strong ETags.',
+  '拉取会清理历史记录，请手动拉取并确认保留天数。':
+    'Pulling would prune history. Pull manually to review the retention period.',
+  '接口地址或密钥绑定已变化，请核对远端配置后手动拉取。':
+    'An API endpoint or key binding changed. Check the remote configuration before pulling manually.',
+  '已自动拉取远端配置。': 'Remote configuration pulled automatically.',
+  '已自动推送本机配置。': 'Local configuration pushed automatically.',
+  '本机配置已保存，3 秒后检查同步。': 'Saved locally. Checking for changes in 3 seconds.',
+  '正在检查同步状态…': 'Checking sync status…',
+  '本次同步未能完成，将在后台重试。': 'Sync did not finish. It will retry in the background.',
+  '远端配置可拉取。': 'A remote configuration is available to pull.',
+  '本机配置可上传。': 'A local configuration is ready to upload.',
+  上次同步: 'Last sync',
+  暂无记录: 'No record yet',
+  同步结果: 'Sync result',
+  拉取成功: 'Pulled',
+  上传成功: 'Uploaded',
+  上次检查: 'Last check',
+  下次重试: 'Next retry',
   同步状态: 'Sync status',
   '只同步已保存的媒体配置。连接信息、系统凭据和素材文件留在本机。':
     'Only the saved media configuration is synced. Connection settings, credentials and media files stay on this device.',

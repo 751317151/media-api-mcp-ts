@@ -5,13 +5,15 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { configPath } from './core/config.js';
 import { MiB, requireThat, VERSION } from './core/errors.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
 import { toolList } from './tools.js';
+import { WebDavAutoSync } from './webdav-auto.js';
 
 /** The low-level SDK lets the same strict, redacted validator serve both transports. */
-export function createMcp(gateway = new Gateway(), fixedRoots?: string[]) {
+export function createMcp(gateway = new Gateway(), fixedRoots?: string[], ready?: Promise<void>) {
   const server = new Server(
     { name: 'media_api', version: VERSION },
     {
@@ -22,6 +24,7 @@ export function createMcp(gateway = new Gateway(), fixedRoots?: string[]) {
   );
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: toolList }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    await ready;
     let roots = fixedRoots;
     const needsRoots = params.name !== 'media_list_models' && params.name !== 'media_usage';
     if (!roots && needsRoots && server.getClientCapabilities()?.roots) {
@@ -40,7 +43,10 @@ export function createMcp(gateway = new Gateway(), fixedRoots?: string[]) {
   return server;
 }
 export async function serve() {
-  const server = createMcp();
+  const auto = new WebDavAutoSync(configPath());
+  // 保持 stdio 握手可用，首次工具调用才等待启动检查完成。
+  const server = createMcp(undefined, undefined, auto.check());
+  server.onclose = () => auto.stop();
   await server.connect(new StdioServerTransport());
   process.stdin.once('end', () => {
     void server.close();
@@ -59,6 +65,8 @@ export async function httpServer(root: string, port: number, token = process.env
   const fixed = [pathToFileURL(await workspace(root, {})).href];
   const gateway = new Gateway();
   const expected = Buffer.from(`Bearer ${token}`);
+  const auto = new WebDavAutoSync(configPath());
+  let ready: Promise<void>;
   const http = createServer(async (req, res) => {
     const reply = (status: number) => {
       res.writeHead(status, { 'Cache-Control': 'no-store' });
@@ -80,7 +88,7 @@ export async function httpServer(root: string, port: number, token = process.env
       return reply(405);
     }
     if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) return reply(415);
-    const server = createMcp(gateway, fixed);
+    const server = createMcp(gateway, fixed, ready);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -111,5 +119,8 @@ export async function httpServer(root: string, port: number, token = process.env
       resolve();
     });
   });
+  http.once('close', () => auto.stop());
+  ready = auto.check();
+  await ready;
   return http;
 }

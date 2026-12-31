@@ -8,6 +8,7 @@ import { requireThat, setTranslator } from './core/errors.js';
 import { translate } from './core/locale.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
+import { WebDavAutoSync } from './webdav-auto.js';
 
 // 让 core/errors 的 fail/requireThat 在控制台请求中按当前请求语言输出。
 setTranslator(translate);
@@ -24,7 +25,9 @@ export async function consoleServer(
   const expected = Buffer.from(`Bearer ${token}`);
   const gateway = new Gateway();
   const roots = [pathToFileURL(root).href];
-  const server = createServer(createHandler({ root, path, assets, expected, gateway, roots }));
+  const auto = new WebDavAutoSync(path);
+  const server = createServer(createHandler({ root, path, assets, expected, gateway, roots, auto }));
+  server.once('close', () => auto.stop());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
@@ -34,5 +37,6 @@ export async function consoleServer(
   });
   const address = server.address();
   requireThat(address && typeof address === 'object', '本地控制台启动失败。');
+  await auto.check();
   return { server, url: `http://127.0.0.1:${address.port}/#${token}` };
 }

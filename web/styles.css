@@ -446,6 +446,9 @@ main {
   background: var(--paper);
   border-color: var(--stroke);
 }
+.sync-conflict .secondary {
+  white-space: normal;
+}
 .secondary:hover:not(:disabled),
 .icon-btn:hover {
   background: var(--hover);
@@ -786,6 +789,14 @@ td {
   color: var(--err-ink);
   background: var(--err-bg);
   border-color: var(--err-border);
+}
+.sync-conflict {
+  display: flex;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
 }
 .summary-strip {
   display: grid;

@@ -38,6 +38,7 @@ import { LimitError, quoteRequest } from './tasks/limits.js';
 import { historyAssets, provenance } from './tasks/provenance.js';
 import { submissionStatus } from './tasks/submissions.js';
 import { inputs } from './tools.js';
+import type { WebDavAutoSync } from './webdav-auto.js';
 
 const activityInput = z.object({
   status: z.enum(['all', 'pending', 'download', 'in_use', 'workflow']).optional(),
@@ -52,10 +53,19 @@ export type ConsoleHandlerOptions = {
   expected: Buffer;
   gateway: Gateway;
   roots: string[];
+  auto: WebDavAutoSync;
 };
 
 // 创建控制台 HTTP 请求处理器：负责安全响应头、来源校验、鉴权、路由分发和错误映射。
-export function createHandler({ root, path, assets, expected, gateway, roots }: ConsoleHandlerOptions) {
+export function createHandler({
+  root,
+  path,
+  assets,
+  expected,
+  gateway,
+  roots,
+  auto,
+}: ConsoleHandlerOptions) {
   let saving = false;
   let generating = false;
   const previews = createPreviews(root, path);
@@ -108,10 +118,10 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           });
           requireThat(query.success, '任务筛选参数无效。');
           if (route === '/api/activity') return respond(200, await activity(root, path, query.data));
-          return respond(
-            200,
-            await state(root, path, params.get('paged') === '1' ? query.data : undefined),
-          );
+          return respond(200, {
+            ...(await state(root, path, params.get('paged') === '1' ? query.data : undefined)),
+            auto_sync: auto.status,
+          });
         }
         const historyId = /^\/api\/history\/([a-f0-9]{32})\/assets$/.exec(route)?.[1];
         if (req.method === 'GET' && historyId)
@@ -268,6 +278,11 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           if (!res.destroyed) respond(200, result);
           return;
         }
+        if (route === '/api/webdav/auto' && (req.method === 'GET' || req.method === 'POST')) {
+          // 重新打开控制台时主动检查一次。其余页面轮询只读取内存中的进度。
+          if (req.method === 'POST' && !saving) await auto.check();
+          return respond(200, auto.status ?? null);
+        }
         if (route === '/api/webdav/settings' && req.method === 'GET')
           return respond(200, await webdavForm(path));
         if (route === '/api/webdav/settings' && (req.method === 'PUT' || req.method === 'DELETE')) {
@@ -278,6 +293,7 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
             const form = await withConfigLock(path, () =>
               updateWebdav(path, input, req.method === 'DELETE'),
             );
+            void auto.reconfigure(form);
             return respond(200, form);
           } finally {
             saving = false;
@@ -308,7 +324,8 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
                 !!parsed.data.force,
                 parsed.data.connection_revision,
               );
-              return respond(200, { ...(await state(root, path, {})), webdav });
+              auto.manual(webdav);
+              return respond(200, { ...(await state(root, path, {})), webdav, auto_sync: auto.status });
             }
             const webdav = await webdavPull(
               path,
@@ -316,7 +333,8 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
               parsed.data.confirm_history,
               parsed.data.connection_revision,
             );
-            return respond(200, { ...(await state(root, path, {})), webdav });
+            auto.manual(webdav);
+            return respond(200, { ...(await state(root, path, {})), webdav, auto_sync: auto.status });
           } finally {
             saving = false;
           }
@@ -326,7 +344,8 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           saving = true;
           try {
             await restore(req, path);
-            return respond(200, await state(root, path, {}));
+            auto.saved();
+            return respond(200, { ...(await state(root, path, {})), auto_sync: auto.status });
           } finally {
             saving = false;
           }
@@ -336,7 +355,8 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           saving = true;
           try {
             await update(req, path);
-            return respond(200, await state(root, path, {}));
+            auto.saved();
+            return respond(200, { ...(await state(root, path, {})), auto_sync: auto.status });
           } finally {
             saving = false;
           }

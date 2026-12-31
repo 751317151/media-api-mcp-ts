@@ -25,9 +25,22 @@ const fields = {
     .max(256)
     .regex(/^[^:\r\n]*$/),
 };
-const stored = z.strictObject({ ...fields, id: z.uuid() });
+const minutes = z.int().min(1).max(1440);
+const preferences = z.strictObject({
+  auto_pull: z.boolean().default(true),
+  auto_push: z.boolean().default(true),
+  interval_minutes: minutes.default(5),
+});
+const stored = preferences.extend({ ...fields, id: z.uuid() });
 const remove = z.strictObject({ revision: z.string().length(64) });
-const edit = remove.extend({ ...fields, password: z.string().max(4096).optional() });
+const edit = remove.extend({
+  ...fields,
+  // 编辑时缺省字段沿用已保存的设置，不能套用首次连接的默认值。
+  auto_pull: z.boolean().optional(),
+  auto_push: z.boolean().optional(),
+  interval_minutes: minutes.optional(),
+  password: z.string().max(4096).optional(),
+});
 type Local = z.infer<typeof stored>;
 const settingsPath = (config: string) => `${config}.webdav-settings.json`;
 const fingerprint = (values: unknown[]) =>
@@ -61,6 +74,25 @@ async function readLocal(config: string): Promise<Local | undefined> {
   fail('无法读取本机 WebDAV 设置，请检查配置目录中的 .webdav-settings.json 文件。');
 }
 
+function envPreferences() {
+  const flag = z
+    .enum(['1', '0', 'true', 'false'])
+    .transform((v) => v === '1' || v === 'true')
+    .optional();
+  const result = z
+    .object({
+      auto_pull: flag,
+      auto_push: flag,
+      interval_minutes: z.coerce.number().pipe(minutes).optional(),
+    })
+    .safeParse({
+      auto_pull: process.env.MEDIA_API_WEBDAV_AUTO_PULL,
+      auto_push: process.env.MEDIA_API_WEBDAV_AUTO_PUSH,
+      interval_minutes: process.env.MEDIA_API_WEBDAV_INTERVAL_MINUTES,
+    });
+  requireThat(result.success, '请检查 WebDAV 自动同步开关和检查间隔。');
+  return preferences.parse(result.data);
+}
 // 状态查询只返回表单需要的字段，不读取系统凭据库，也不回传环境变量中的密码。
 async function current(config: string) {
   const env = webdavSettings();
@@ -69,16 +101,26 @@ async function current(config: string) {
   const url = env?.url ?? item?.url ?? '';
   const path = env?.path ?? item?.path ?? defaultPath;
   const user = item?.user ?? '';
-  const revision = fingerprint([source, url, path, env?.user ?? user, item?.id]);
+  // 目标标识沿用旧版指纹。只改同步选项会使旧表单过期，但不使同步记录或密码失效。
+  const target = fingerprint([source, url, path, env?.user ?? user, item?.id]);
+  const options = env
+    ? envPreferences()
+    : preferences.parse({
+        auto_pull: item?.auto_pull,
+        auto_push: item?.auto_push,
+        interval_minutes: item?.interval_minutes,
+      });
+  const revision = fingerprint([target, options]);
   const form = {
     source,
     url,
     path,
     user,
     revision,
+    ...options,
     has_password: env ? env.password !== undefined : !!user,
   };
-  return { env, item, form };
+  return { env, item, form, target };
 }
 export async function webdavForm(config: string) {
   return (await current(config)).form;
@@ -94,13 +136,15 @@ export async function resolveWebdav(
   config: string,
   expected?: string,
 ): Promise<WebDavSettings | undefined> {
-  const { env, item, form } = await current(config);
+  const { env, item, form, target } = await current(config);
   if (expected !== undefined && form.revision !== expected) changed();
-  if (env || !item) return env;
+  if (env) return { ...env, connection: env.user ? target : undefined, revision: form.revision };
+  if (!item) return undefined;
   return {
     url: item.url,
     path: item.path,
-    connection: form.revision,
+    connection: target,
+    revision: form.revision,
     ...(item.user ? { user: item.user, password: await readPassword(config, item) } : {}),
   };
 }
@@ -121,7 +165,18 @@ async function draft(config: string, body: unknown) {
     password = await readPassword(config, item);
   }
   requireThat(user || !password, '填写 WebDAV 密码时也需要用户名。');
-  return { location, user, password, item };
+  const reuse =
+    !data.password &&
+    item &&
+    item.url === location.url &&
+    item.path === location.path &&
+    item.user === user;
+  const options = {
+    auto_pull: data.auto_pull ?? form.auto_pull,
+    auto_push: data.auto_push ?? form.auto_push,
+    interval_minutes: data.interval_minutes ?? form.interval_minutes,
+  };
+  return { location, user, password, item, reuse, options };
 }
 export async function testWebdav(config: string, body: unknown) {
   const { location, user, password } = await draft(config, body);
@@ -141,11 +196,12 @@ export async function updateWebdav(config: string, body: unknown, clear: boolean
     if (item) await unlink(file);
     previous = item;
   } else {
-    const { location, user, password, item } = await draft(config, body);
-    previous = item;
-    const next = { ...location, user, id: randomUUID() };
+    const { location, user, password, item, reuse, options } = await draft(config, body);
+    previous = reuse ? undefined : item;
+    const next = { ...location, user, ...options, id: reuse && item ? item.id : randomUUID() };
     const tmp = `${file}.${randomUUID()}.part`;
-    const entry = user ? await passwordEntry(config, next).catch(() => fail(unavailable)) : undefined;
+    const entry =
+      user && !reuse ? await passwordEntry(config, next).catch(() => fail(unavailable)) : undefined;
     try {
       if (entry && password) {
         await entry.setPassword(password).catch(() => fail(unavailable));

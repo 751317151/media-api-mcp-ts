@@ -243,6 +243,20 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         if (client === 'codex') {
           for (const env of ['MEDIA_API_CONFIG', 'MEDIA_API_TASK_KEY'])
             if (process.env[env]) envNames.push(env);
+          if (process.env.MEDIA_API_WEBDAV_URL?.trim()) {
+            for (const suffix of [
+              'URL',
+              'PATH',
+              'USER',
+              'PASSWORD',
+              'AUTO_PULL',
+              'AUTO_PUSH',
+              'INTERVAL_MINUTES',
+            ]) {
+              const name = `MEDIA_API_WEBDAV_${suffix}`;
+              if (process.env[name] !== undefined) envNames.push(name);
+            }
+          }
           const cfg = await loadConfig().catch(() => undefined);
           if (cfg)
             for (const p of Object.values(cfg.profiles))

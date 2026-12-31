@@ -48,6 +48,7 @@ const en: Record<string, string> = {
   '素材筛选参数无效。': 'Invalid asset filter parameters.',
   '请设置 MEDIA_API_WEBDAV_URL 为 HTTPS 地址（本机回环地址可用 HTTP）。':
     'Set MEDIA_API_WEBDAV_URL to an HTTPS URL (HTTP is allowed for loopback hosts).',
+  '请检查 WebDAV 自动同步开关和检查间隔。': 'Check the WebDAV automatic sync options and interval.',
   'WebDAV 地址不能包含用户名、密码、查询参数或片段；远程地址须使用 HTTPS。':
     'The WebDAV URL must not contain credentials, query parameters or fragments; remote hosts require HTTPS.',
   'WebDAV 路径无效。': 'Invalid WebDAV path.',

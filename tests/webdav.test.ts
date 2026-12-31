@@ -26,6 +26,12 @@ const envKeys = [
 
 // 设置 WebDAV 环境变量，并在测试结束时恢复原值。
 function setEnv(values: Partial<Record<(typeof envKeys)[number], string>>) {
+  // 这些用例只测试手动操作，避免启动时的自动拉取影响独立的请求计数。
+  vi.stubEnv('MEDIA_API_WEBDAV_AUTO_PULL', '0');
+  vi.stubEnv('MEDIA_API_WEBDAV_AUTO_PUSH', '0');
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const previous = new Map<string, string | undefined>();
   for (const key of envKeys) {
     previous.set(key, process.env[key]);
@@ -262,6 +268,8 @@ describe('console WebDAV sync', () => {
       configured: true,
       url: dav.url,
       path: 'sync/config.json',
+      plan: 'first_upload',
+      local_revision: expect.any(String),
       exists: false,
       etag: null,
       modified: null,
@@ -318,6 +326,8 @@ describe('console WebDAV sync', () => {
     expect(JSON.parse(await readFile(`${config}.bak`, 'utf8'))).toEqual(first);
     expect(JSON.parse(await readFile(`${config}.webdav.json`, 'utf8'))).toEqual({
       etag: '"remote"',
+      synced_at: expect.any(Number),
+      last_action: 'pull',
       revision: pulledBody.revision,
       url: dav.url,
       path: 'sync/config.json',
@@ -523,6 +533,8 @@ describe('WebDAV connection form', () => {
     const draft = {
       url: `${dav.url}/`,
       path: '/config.json',
+      auto_pull: false,
+      auto_push: false,
       user: 'user',
       password,
       revision: initial.revision,
@@ -587,6 +599,8 @@ describe('WebDAV connection form', () => {
           url: dav.url,
           user: '',
           path: 'config.json',
+          auto_pull: false,
+          auto_push: false,
         })
       ).json();
       await writeFile(config, local);
@@ -618,6 +632,8 @@ describe('WebDAV connection form', () => {
       url: dav.url,
       path: 'config.json',
       user: 'person',
+      auto_pull: false,
+      auto_push: false,
       password: 'before',
       revision: (await get()).revision,
     };
@@ -647,6 +663,8 @@ describe('WebDAV connection form', () => {
     const draft = {
       url: dav.url,
       user: 'one',
+      auto_pull: false,
+      auto_push: false,
       password: 'private',
       path: 'config.json',
       revision: initial.revision,
@@ -668,7 +686,14 @@ describe('WebDAV connection form', () => {
     const dav = await davServer();
     const { config, send } = await consoleFixture();
     const read = async () => (await send(endpoint, 'GET')).json();
-    const draft = { url: dav.url, path: '', user: '', revision: (await read()).revision };
+    const draft = {
+      url: dav.url,
+      path: '',
+      user: '',
+      revision: (await read()).revision,
+      auto_pull: false,
+      auto_push: false,
+    };
     for (const bad of [
       { url: '' },
       { url: 'http://example.org' },

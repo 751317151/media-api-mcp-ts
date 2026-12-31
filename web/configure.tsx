@@ -26,6 +26,8 @@ export function Configure({
   save,
   restore,
   webdav,
+  openSync,
+  autoChanged,
   testing,
   system,
   onTest,
@@ -34,11 +36,16 @@ export function Configure({
   save: Save;
   restore: Restore;
   webdav: WebDavAction;
+  openSync: number;
+  autoChanged: (revision?: string) => void;
   testing: boolean;
   system: boolean;
   onTest: (active: boolean, name?: string) => void;
 }) {
   const [section, setSection] = useState<Section>('general');
+  useEffect(() => {
+    if (openSync) setSection('webdav');
+  }, [openSync]);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [formDirty, setFormDirty] = useState(false);
@@ -205,6 +212,7 @@ export function Configure({
           data={data}
           dirty={dirty}
           webdav={webdav}
+          autoChanged={autoChanged}
           saving={saving}
           setSaving={setSaving}
           syncing={syncing}

@@ -12,6 +12,8 @@ export type WebDavSettings = {
   user?: string;
   password?: string;
   connection?: string;
+  revision?: string;
+  signal?: AbortSignal;
 };
 
 export type WebDavRemote = {
@@ -22,6 +24,8 @@ export type WebDavRemote = {
 };
 
 export type WebDavSync = {
+  synced_at?: number;
+  last_action?: 'push' | 'pull';
   connection?: string;
   etag?: string | null;
   revision?: string;
@@ -107,7 +111,9 @@ async function request(
       headers,
       body: init.body,
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: settings.signal
+        ? AbortSignal.any([settings.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
     });
   } catch {
     fail('无法连接 WebDAV 服务。');
@@ -148,11 +154,12 @@ export async function webdavInfo(settings: WebDavSettings): Promise<WebDavRemote
 }
 
 // 读取远端配置文本与 ETag。
-export async function webdavGet(settings: WebDavSettings) {
-  const response = await request(settings, 'GET');
+export async function webdavGet(settings: WebDavSettings, ifMatch?: string | null) {
+  const response = await request(settings, 'GET', { headers: ifMatch ? { 'If-Match': ifMatch } : {} });
   if (response.status === 404) fail('WebDAV 上还没有配置文件。');
   if (!response.ok) failure(response.status);
   try {
+    if (ifMatch && strongEtag(response) !== ifMatch) failure(412);
     const message = '配置超过 4 MiB。';
     requireThat(Number(response.headers.get('content-length') ?? 0) <= CONFIG_LIMIT, message);
     const chunks: Uint8Array[] = [];
@@ -199,6 +206,11 @@ export async function readWebDavSync(configPath: string): Promise<WebDavSync | u
     const raw = JSON.parse(await readFile(syncPath(configPath), 'utf8'));
     if (!raw || typeof raw !== 'object') return undefined;
     return {
+      synced_at:
+        Number.isSafeInteger(raw.synced_at) && raw.synced_at > 0 && raw.synced_at <= 8640000000000000
+          ? raw.synced_at
+          : undefined,
+      last_action: raw.last_action === 'push' || raw.last_action === 'pull' ? raw.last_action : undefined,
       connection: typeof raw.connection === 'string' ? raw.connection : undefined,
       etag: typeof raw.etag === 'string' ? raw.etag : null,
       revision:

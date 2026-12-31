@@ -6,6 +6,7 @@
 
 ### 新增
 
+- WebDAV 双向自动同步默认开启，支持分别控制拉取与推送、设置检查间隔、查看最近同步结果和处理双端冲突。控制台和 MCP 服务启动时检查，连续保存后合并推送。新增 `GET/POST /api/webdav/auto`，分别读取本机进度和触发检查。网络异常时后台重试。
 - 控制台新增独立的“系统设置”菜单，集中管理进程并发、历史、输出目录、共享预算、默认路由、WebDAV 同步、备份恢复与整份配置 JSON。各接口分别提供“接口 JSON”和“测试此接口”。
 - “系统设置 → WebDAV 同步”提供连接表单、测试、保存、清除、上传、拉取和状态刷新。新增 `GET/PUT/DELETE /api/webdav/settings` 和 `POST /api/webdav/test`。命令行 `webdav status|push|pull` 复用本机连接，环境变量优先。密码保存在系统凭据库。连接和远端文件分别使用修订号与 ETag 检查并发变化。
 - 项目素材库支持服务端筛选、排序与分页（`GET /api/files` 的 `query`、`kind`、`tag`、`sort`、`offset`、`limit` 参数），前端提供「加载更多」。

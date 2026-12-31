@@ -12,12 +12,12 @@ import { localize, translate } from './core/locale.js';
 import {
   readWebDavSync,
   type WebDavSettings,
-  type WebDavSync,
   webdavGet,
   webdavInfo,
   webdavPut,
   writeWebDavSync,
 } from './core/webdav.js';
+import { planWebdav, sameTarget, type WebDavStatus } from './core/webdav-plan.js';
 import { checkWebdavConnection, resolveWebdav } from './core/webdav-settings.js';
 import { discard } from './core/workspace.js';
 import { readTasks, type TaskFilter, taskPage } from './tasks/directory.js';
@@ -252,17 +252,19 @@ const restoreInput = z.strictObject({
   confirm_history: z.boolean().optional(),
 });
 // 在配置写锁内读取当前配置并执行写入流程；锁文件写入 PID，结束时清理临时锁。
-export async function withConfigLock<T>(path: string, run: (prev: string) => Promise<T>): Promise<T> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const lockPath = `${path}.lock`;
+async function withFileLock<T>(lockPath: string, run: () => Promise<T>): Promise<T> {
+  await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
   const lock = await acquireConfigLock(lockPath);
   try {
     await lock.writeFile(String(process.pid));
-    return await run(await source(path));
+    return await run();
   } finally {
     await lock.close();
     await discard(lockPath);
   }
+}
+export async function withConfigLock<T>(path: string, run: (prev: string) => Promise<T>): Promise<T> {
+  return withFileLock(`${path}.lock`, async () => run(await source(path)));
 }
 async function validateExistingBackup(path: string) {
   const prior = await optionalSource(`${path}.bak`);
@@ -385,51 +387,61 @@ export async function restore(req: IncomingMessage, path: string) {
     await replaceConfig(path, prev, backup, cfg, true);
   });
 }
-export type WebDavStatus = {
-  configured: boolean;
-  url?: string;
-  path?: string;
-  exists?: boolean;
-  etag?: string | null;
-  modified?: string | null;
-  bytes?: number | null;
-  synced?: boolean;
-  error?: string;
-};
-function matchesRemote(sync: WebDavSync | undefined, settings: WebDavSettings, etag: string | null) {
-  return (
-    !!sync?.revision &&
-    !!etag &&
-    sync.connection === settings.connection &&
-    sync.url === settings.url &&
-    sync.path === settings.path &&
-    sync.etag === etag
-  );
-}
 // 查询已生效的连接。未设置时不访问远端。
-export async function webdavStatus(path: string, expected?: string): Promise<WebDavStatus> {
+export async function webdavStatus(
+  path: string,
+  expected?: string,
+  signal?: AbortSignal,
+): Promise<WebDavStatus> {
   const settings = await resolveWebdav(path, expected);
-  return statusFor(path, settings);
+  return statusFor(path, settings && { ...settings, signal });
 }
 async function statusFor(path: string, settings?: WebDavSettings): Promise<WebDavStatus> {
   if (!settings) return { configured: false };
-  const base: WebDavStatus = { configured: true, url: settings.url, path: settings.path, synced: false };
+  const record = await readWebDavSync(path);
+  const sync = sameTarget(record, settings) ? record : undefined;
+  const base: WebDavStatus = {
+    configured: true,
+    url: settings.url,
+    path: settings.path,
+    synced: false,
+    synced_at: sync?.synced_at,
+    last_action: sync?.last_action,
+  };
   try {
     const remote = await webdavInfo(settings);
-    const sync = await readWebDavSync(path);
-    const synced =
-      remote.exists &&
-      matchesRemote(sync, settings, remote.etag) &&
-      sync?.revision === revision(await source(path));
-    return { ...base, ...remote, synced };
+    const text = await optionalSource(path);
+    const local_revision = revision(text ?? '');
+    const plan = planWebdav(
+      remote,
+      sync,
+      text === undefined ? undefined : local_revision,
+      text === undefined && existsSync(`${path}.bak`),
+    );
+    return {
+      ...base,
+      ...remote,
+      synced: plan === 'current',
+      plan,
+      local_revision,
+    };
   } catch (error) {
-    // 远端暂时不可达或凭据错误时仍返回配置信息，让控制台展示错误并允许重试。
     return { ...base, error: safeError(error) };
   }
 }
-async function finishSync(path: string, settings: WebDavSettings, etag: string | null, local: string) {
+// 自动执行时绑定决策所依据的远端版本。手动同步仍可由用户确认覆盖。
+type AutoTransfer = { etag: string | null; signal: AbortSignal };
+async function finishSync(
+  path: string,
+  settings: WebDavSettings,
+  etag: string | null,
+  local: string,
+  action: 'push' | 'pull',
+) {
   try {
     await writeWebDavSync(path, {
+      synced_at: Date.now(),
+      last_action: action,
       connection: settings.connection,
       etag,
       url: settings.url,
@@ -451,39 +463,50 @@ async function finishSync(path: string, settings: WebDavSettings, etag: string |
   return statusFor(path, settings);
 }
 // 上传当前本地配置到 WebDAV；沿用本地修订号保护，并记录远端 ETag 以发现其他设备的修改。
-export async function webdavPush(path: string, expected: string, force = false, connection?: string) {
-  const settings = await resolveWebdav(path, connection);
-  requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
-  const text = await source(path);
-  requireThat(text, '没有可上传的本地配置。');
-  try {
-    configFromText(text);
-  } catch {
-    fail('本地配置不是有效的媒体配置。');
-  }
-  if (expected !== revision(text)) throw new Conflict();
-  const sync = await readWebDavSync(path);
-  const remote = await webdavInfo(settings);
-  if (remote.exists && !force && !matchesRemote(sync, settings, remote.etag)) {
-    if (
-      !sync?.revision ||
-      !sync.etag ||
-      !remote.etag ||
-      sync.connection !== settings.connection ||
-      sync.url !== settings.url ||
-      sync.path !== settings.path
-    )
-      fail('无法核实 WebDAV 上已有的配置版本，请先拉取核对或确认强制上传。', undefined, 'webdav_conflict');
-    fail('WebDAV 上的配置已被其他设备修改，请先拉取核对。', undefined, 'webdav_conflict');
-  }
-  if (text !== (await source(path))) throw new Conflict();
-  await checkWebdavConnection(path, connection ?? settings.connection);
-  const result = await webdavPut(
-    settings,
-    text,
-    remote.exists ? { ifMatch: remote.etag ?? '*' } : { createOnly: true },
-  );
-  return finishSync(path, settings, result.etag, expected);
+export async function webdavPush(
+  path: string,
+  expected: string,
+  force = false,
+  connection?: string,
+  auto?: AutoTransfer,
+) {
+  // 不在网络请求期间持有配置写锁，同一份配置的多进程传输单独互斥。
+  return withFileLock(`${path}.webdav.lock`, async () => {
+    const settings = await resolveWebdav(path, connection);
+    requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
+    settings.signal = auto?.signal;
+    const text = await source(path);
+    requireThat(text, '没有可上传的本地配置。');
+    try {
+      configFromText(text);
+    } catch {
+      fail('本地配置不是有效的媒体配置。');
+    }
+    if (expected !== revision(text)) throw new Conflict();
+    const record = await readWebDavSync(path);
+    const sync = sameTarget(record, settings) ? record : undefined;
+    const remote = await webdavInfo(settings);
+    if (auto && (remote.etag !== auto.etag || planWebdav(remote, sync, expected) !== 'push'))
+      throw new Conflict();
+    if (remote.exists && !force && !(sync?.revision && remote.etag && sync.etag === remote.etag)) {
+      if (!sync?.revision || !sync.etag || !remote.etag)
+        fail(
+          '无法核实 WebDAV 上已有的配置版本，请先拉取核对或确认强制上传。',
+          undefined,
+          'webdav_conflict',
+        );
+      fail('WebDAV 上的配置已被其他设备修改，请先拉取核对。', undefined, 'webdav_conflict');
+    }
+    if (text !== (await source(path))) throw new Conflict();
+    await checkWebdavConnection(path, connection ?? settings.revision);
+    auto?.signal.throwIfAborted();
+    const result = await webdavPut(
+      settings,
+      text,
+      remote.exists ? { ifMatch: remote.etag ?? '*' } : { createOnly: true },
+    );
+    return finishSync(path, settings, result.etag, expected, 'push');
+  });
 }
 export class HistoryConfirmation extends Problem {
   constructor(
@@ -494,36 +517,72 @@ export class HistoryConfirmation extends Problem {
   }
 }
 // 从 WebDAV 拉取配置并替换本地文件，保留 .bak 备份，并记录同步状态。
-export async function webdavPull(path: string, expected: string, confirmed?: string, connection?: string) {
-  const settings = await resolveWebdav(path, connection);
-  requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
-  const remote = await webdavGet(settings);
-  let cfg: Config;
-  try {
-    cfg = configFromText(remote.text);
-  } catch {
-    fail('WebDAV 上的配置不是有效的媒体配置。');
-  }
-  const target = revision(remote.text);
-  await withConfigLock(path, async (prev) => {
-    await checkWebdavConnection(path, connection ?? settings.connection);
-    const current = revision(prev);
-    // 不依赖远端是否提供 ETag。确认仅适用于这次核对的本地和远端内容。
-    const confirmation = revision(
-      JSON.stringify([path, current, target, settings.url, settings.path, settings.connection]),
-    );
-    if (confirmed !== undefined && (confirmed !== confirmation || expected !== current))
-      fail('配置已变化，请刷新后重新拉取并核对历史保留策略。', undefined, 'history_confirmation_expired');
-    if (expected !== current) throw new Conflict();
-    if (
-      !confirmed &&
-      (cfg.history_days === 0 ||
-        (existsSync(taskPath(path)) && reducesHistory(path, prev, cfg.history_days)))
-    )
-      throw new HistoryConfirmation(cfg.history_days, confirmation);
-    await replaceConfig(path, prev, remote.text, cfg);
+export async function webdavPull(
+  path: string,
+  expected: string,
+  confirmed?: string,
+  connection?: string,
+  auto?: AutoTransfer,
+) {
+  return withFileLock(`${path}.webdav.lock`, async () => {
+    const settings = await resolveWebdav(path, connection);
+    requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
+    settings.signal = auto?.signal;
+    const remote = await webdavGet(settings, auto?.etag);
+    let cfg: Config;
+    try {
+      cfg = configFromText(remote.text);
+    } catch {
+      fail('WebDAV 上的配置不是有效的媒体配置。');
+    }
+    const target = revision(remote.text);
+    await withConfigLock(path, async (prev) => {
+      await checkWebdavConnection(path, connection ?? settings.revision);
+      const current = revision(prev);
+      // 不依赖远端是否提供 ETag。确认仅适用于这次核对的本地和远端内容。
+      const confirmation = revision(
+        JSON.stringify([path, current, target, settings.url, settings.path, settings.connection]),
+      );
+      if (confirmed !== undefined && (confirmed !== confirmation || expected !== current))
+        fail('配置已变化，请刷新后重新拉取并核对历史保留策略。', undefined, 'history_confirmation_expired');
+      if (expected !== current) throw new Conflict();
+      if (auto) {
+        auto.signal.throwIfAborted();
+        const record = await readWebDavSync(path);
+        const baseline = sameTarget(record, settings) ? record : undefined;
+        const plan = planWebdav(
+          { exists: true, etag: remote.etag, modified: null, bytes: null },
+          baseline,
+          prev ? current : undefined,
+          !prev && existsSync(`${path}.bak`),
+        );
+        if (plan !== 'pull') throw new Conflict();
+        // 自动拉取也遵循表单中环境变量密钥更换目标地址的确认规则。
+        if (changesKeyTarget(prev ? configFromText(prev) : undefined, cfg))
+          fail('请手动拉取并核对环境变量密钥对应的接口地址。', undefined, 'webdav_credentials');
+      }
+      if (
+        !confirmed &&
+        (cfg.history_days === 0 ||
+          (existsSync(taskPath(path)) && reducesHistory(path, prev, cfg.history_days)))
+      )
+        throw new HistoryConfirmation(cfg.history_days, confirmation);
+      auto?.signal.throwIfAborted();
+      await replaceConfig(path, prev, remote.text, cfg);
+    });
+    return finishSync(path, settings, remote.etag, target, 'pull');
   });
-  return finishSync(path, settings, remote.etag, target);
+}
+function changesKeyTarget(previous: Config | undefined, next: Config) {
+  const profiles = Object.values(previous?.profiles ?? {});
+  return Object.values(next.profiles).some(({ auth, base_url }) => {
+    if (auth.type === 'none' || !auth.key_env) return false;
+    const prior = profiles.filter((p) => p.auth.type !== 'none' && p.auth.key_env === auth.key_env);
+    return (
+      (prior.length > 0 || Object.hasOwn(process.env, auth.key_env)) &&
+      !prior.some((p) => p.base_url === base_url)
+    );
+  });
 }
 export async function update(req: IncomingMessage, path: string) {
   const parsed = (req.method === 'DELETE' ? removeInput : writeInput).safeParse(

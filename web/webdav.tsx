@@ -9,12 +9,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { AutoStatus } from '../src/core/webdav-plan.js';
 import { HistoryConfirmation, request } from './api.js';
 import { ConfirmDialog, type ConfirmRequest } from './confirm.js';
 import { Field } from './fields.js';
 import { tr } from './i18n.js';
 import { historyChange, savedDays } from './restore.js';
-import type { State, WebDavStatus } from './ui.js';
+import { type State, time, type WebDavStatus } from './ui.js';
 
 export type WebDavAction = (
   action: 'push' | 'pull',
@@ -24,7 +25,14 @@ export type WebDavAction = (
   confirmHistory?: string,
 ) => Promise<State>;
 
-type Address = { url: string; path: string; user: string };
+type Address = {
+  url: string;
+  path: string;
+  user: string;
+  auto_pull: boolean;
+  auto_push: boolean;
+  interval_minutes: number;
+};
 type Connection = Address & {
   source: 'none' | 'local' | 'environment';
   revision: string;
@@ -32,11 +40,46 @@ type Connection = Address & {
   warning?: string;
 };
 type Operation = 'test' | 'save' | 'clear';
+function syncMessage(result: AutoStatus['result'] | undefined) {
+  switch (result) {
+    case 'first_upload':
+      return tr('首次同步请点击“上传到 WebDAV”创建远端文件。');
+    case 'local_removed':
+      return tr('本机只保留了备份。需要恢复配置时，请手动拉取或还原备份。');
+    case 'choose':
+      return tr('两端已有配置，但没有共同的同步记录。请先选择拉取或上传。');
+    case 'conflict':
+      return tr('两端都已修改。自动同步已暂停，请选择保留哪一份配置。');
+    case 'unverified':
+      return tr('远端版本无法核实。请手动同步并检查服务是否支持强 ETag。');
+    case 'history':
+      return tr('拉取会清理历史记录，请手动拉取并确认保留天数。');
+    case 'credentials':
+      return tr('接口地址或密钥绑定已变化，请核对远端配置后手动拉取。');
+    case 'pulled':
+      return tr('已自动拉取远端配置。');
+    case 'pushed':
+      return tr('已自动推送本机配置。');
+    case 'scheduled':
+      return tr('本机配置已保存，3 秒后检查同步。');
+    case 'checking':
+      return tr('正在检查同步状态…');
+    case 'retry':
+      return tr('本次同步未能完成，将在后台重试。');
+    case 'pull':
+      return tr('远端配置可拉取。');
+    case 'push':
+      return tr('本机配置可上传。');
+    default:
+      return '';
+  }
+}
 export function WebDavPanel({
   active,
   data,
   dirty,
   webdav,
+  autoChanged,
   saving,
   setSaving,
   syncing,
@@ -48,6 +91,7 @@ export function WebDavPanel({
   data: State;
   dirty: boolean;
   webdav: WebDavAction;
+  autoChanged: (revision?: string) => void;
   saving: boolean;
   setSaving: (v: boolean) => void;
   syncing: boolean;
@@ -72,6 +116,13 @@ export function WebDavPanel({
   const edited = !!draft || hasInput;
   const environment = connection?.source === 'environment';
   const configured = connection && connection.source !== 'none';
+  const automatic = configured && (connection.auto_pull || connection.auto_push);
+  const auto =
+    automatic && connection.revision === data.auto_sync?.connection_revision ? data.auto_sync : undefined;
+  const autoRemote = auto?.remote;
+  useEffect(() => {
+    if (autoRemote && !syncing) setStatus(autoRemote);
+  }, [autoRemote, syncing]);
   useEffect(() => onDirty(edited), [edited, onDirty]);
   function reset() {
     setDraft(undefined);
@@ -138,14 +189,12 @@ export function WebDavPanel({
       });
     else reload();
   }
-  function change(field: keyof Address, next: string) {
+  function change<K extends keyof Address>(field: K, next: Address[K]) {
     if (!connection || !value) return;
-    const changed = { url: value.url, path: value.path, user: value.user, [field]: next };
-    setDraft(
-      changed.url === connection.url && changed.path === connection.path && changed.user === connection.user
-        ? undefined
-        : changed,
-    );
+    const { url, path, user, auto_pull, auto_push, interval_minutes } = value;
+    const changed = { url, path, user, auto_pull, auto_push, interval_minutes, [field]: next };
+    const keys = Object.keys(changed) as (keyof Address)[];
+    setDraft(keys.some((key) => changed[key] !== connection[key]) ? changed : undefined);
     setWebdavNotice(undefined);
   }
   async function submit(action: Operation) {
@@ -155,7 +204,7 @@ export function WebDavPanel({
     setOperation(action);
     setWebdavNotice(undefined);
     try {
-      const { url, path, user } = value;
+      const { url, path, user, auto_pull, auto_push, interval_minutes } = value;
       const { revision } = connection;
       const response = await request(test ? '/api/webdav/test' : '/api/webdav/settings', {
         method: test ? 'POST' : clear ? 'DELETE' : 'PUT',
@@ -164,7 +213,16 @@ export function WebDavPanel({
         body: JSON.stringify(
           clear
             ? { revision }
-            : { url, path, user, revision, password: password.current?.value || undefined },
+            : {
+                url,
+                path,
+                user,
+                revision,
+                auto_pull,
+                auto_push,
+                interval_minutes,
+                password: password.current?.value || undefined,
+              },
         ),
       });
       if (test) {
@@ -179,6 +237,7 @@ export function WebDavPanel({
       const next: Connection = await response.json();
       reset();
       setConnection(next);
+      autoChanged(!clear && (next.auto_pull || next.auto_push) ? next.revision : undefined);
       setStatus(undefined);
       setWebdavNotice(
         next.warning
@@ -295,6 +354,19 @@ export function WebDavPanel({
         )}
       </div>
     );
+  const reusePassword =
+    connection.has_password &&
+    value.url === connection.url &&
+    value.path === connection.path &&
+    value.user === connection.user;
+  const result = auto?.result === 'current' || !auto ? statusInfo?.plan : auto.result;
+  const message = syncMessage(result);
+  const warning =
+    result === 'conflict' ||
+    result === 'unverified' ||
+    result === 'history' ||
+    result === 'credentials' ||
+    result === 'retry';
   return (
     <section className="webdav-panel" aria-label={tr('WebDAV 同步')}>
       {active && <ConfirmDialog request={confirm} onClose={() => setConfirm(undefined)} />}
@@ -359,9 +431,7 @@ export function WebDavPanel({
                     ref={password}
                     maxLength={4096}
                     autoComplete="new-password"
-                    placeholder={
-                      connection.has_password && !draft ? tr('留空沿用已保存的密码') : tr('匿名访问可留空')
-                    }
+                    placeholder={reusePassword ? tr('留空沿用已保存的密码') : tr('匿名访问可留空')}
                     onInput={(e) => {
                       setHasInput(!!e.currentTarget.value);
                       setWebdavNotice(undefined);
@@ -375,6 +445,52 @@ export function WebDavPanel({
               </>
             )}
           </div>
+          <section className="sync-preferences" aria-label={tr('自动同步')}>
+            <h3>{tr('自动同步')}</h3>
+            <p className="field-help">
+              {tr('服务启动、打开控制台和定时检查时比较两端版本。两端都修改时，保留各自的配置。')}
+            </p>
+            <div className="sync-options">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={value.auto_pull}
+                  onChange={(e) => change('auto_pull', e.target.checked)}
+                />
+                <CloudDownload size={16} />
+                {tr('自动拉取')}
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={value.auto_push}
+                  onChange={(e) => change('auto_push', e.target.checked)}
+                />
+                <CloudUpload size={16} />
+                {tr('自动推送')}
+              </label>
+            </div>
+            <div className="sync-timing">
+              <Field
+                label={tr('检查间隔（分钟）')}
+                type="number"
+                required
+                min={1}
+                max={1440}
+                step={1}
+                value={Number.isFinite(value.interval_minutes) ? value.interval_minutes : ''}
+                set={(v) => change('interval_minutes', v ? Number(v) : Number.NaN)}
+              />
+              <p className="field-help">
+                {value.auto_pull || value.auto_push
+                  ? tr('间隔可设为 1–1440 分钟。开启推送后，连续保存会在最后一次保存 3 秒后合并上传。')
+                  : tr('自动同步已关闭，仅手动上传或拉取。')}
+              </p>
+            </div>
+            {value.auto_pull && !data.config && !data.backup && (
+              <p className="field-help">{tr('本机没有配置时，保存连接后将自动拉取已有的远端配置。')}</p>
+            )}
+          </section>
           {!environment && (
             <div className="button-row settings-actions">
               <button type="submit" className="primary" disabled={!edited || !value.url.trim()}>
@@ -444,6 +560,35 @@ export function WebDavPanel({
                 {typeof statusInfo.bytes === 'number' && ` · ${statusInfo.bytes} B`}
               </p>
             )}
+            {message && !syncing && (
+              <p className={warning ? 'notice error' : 'field-help'} role={warning ? 'alert' : 'status'}>
+                {message}
+              </p>
+            )}
+            <dl className="sync-history">
+              <div>
+                <dt>{tr('上次同步')}</dt>
+                <dd>{statusInfo?.synced_at ? time.format(statusInfo.synced_at) : tr('暂无记录')}</dd>
+              </div>
+              {statusInfo?.last_action && (
+                <div>
+                  <dt>{tr('同步结果')}</dt>
+                  <dd>{statusInfo.last_action === 'pull' ? tr('拉取成功') : tr('上传成功')}</dd>
+                </div>
+              )}
+              {auto?.checked_at && (
+                <div>
+                  <dt>{tr('上次检查')}</dt>
+                  <dd>{time.format(auto.checked_at)}</dd>
+                </div>
+              )}
+              {auto?.retry_at && (
+                <div>
+                  <dt>{tr('下次重试')}</dt>
+                  <dd>{time.format(auto.retry_at)}</dd>
+                </div>
+              )}
+            </dl>
             {edited && <p className="field-help">{tr('请先保存或还原连接，再执行同步。')}</p>}
             <div className="sync-actions">
               <button
