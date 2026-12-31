@@ -143,6 +143,59 @@ describe('gallery directory scans', () => {
       expect(more.items.map((item) => item.name)).toEqual([5, 6].map(filename));
     },
   );
+  it.each(['name', 'newest', 'largest'] as const)(
+    'continues %s after deletions, including the cursor itself, and an insertion before the page',
+    async (sort) => {
+      const { root, config, cfg, dir } = await fixture();
+      const options = { sort, query: 'ABC', kind: 'image', limit: 4 } as const;
+      const first = await gallery(root, cfg, config, options);
+      expect(first.items.map((item) => item.name)).toEqual([0, 1, 2, 3].map(filename));
+      for (const index of [0, 3]) await rm(join(dir, filename(index)));
+      const second = await gallery(root, cfg, config, {
+        ...options,
+        offset: 4,
+        cursor: first.next_cursor ?? '',
+      });
+      expect(second.items.map((item) => item.name)).toEqual([4, 5, 6, 7].map(filename));
+      expect(second).toMatchObject({ total: 22, next_offset: 6 });
+      await writeFile(join(dir, filename(0)), 'larger and newer');
+      const third = await gallery(root, cfg, config, {
+        ...options,
+        offset: 6,
+        cursor: second.next_cursor ?? '',
+      });
+      expect(third.items.map((item) => item.name)).toEqual([8, 9, 10, 11].map(filename));
+      expect(third).toMatchObject({ total: 23, next_offset: 11 });
+      if (sort === 'name') expect(scan.count).toBe(12);
+      const tail = await gallery(root, cfg, config, {
+        ...options,
+        limit: 20,
+        cursor: third.next_cursor ?? '',
+      });
+      expect(tail.items.map((item) => item.name)).toEqual(
+        Array.from({ length: 12 }, (_, i) => filename(i + 12)),
+      );
+      expect(tail).toMatchObject({ next_offset: null, next_cursor: null });
+    },
+  );
+  it('binds a cursor to the filters and output directories, independent of page size', async () => {
+    const { root, cfg, config, dir } = await fixture();
+    for (const index of [0, 1, 2]) {
+      const id = assetReference(root, join(dir, filename(index)), 'image').asset_id;
+      setTags(config, root, id, ['选片:一']);
+    }
+    const filter = { query: ' ABC ', tag: '选片:一', kind: 'image', sort: 'name' } as const;
+    const first = await gallery(root, cfg, config, { ...filter, limit: 1 });
+    const next = { ...filter, cursor: first.next_cursor ?? '', query: 'abc', limit: 2 };
+    expect((await gallery(root, cfg, config, next)).items.map((i) => i.name)).toEqual([1, 2].map(filename));
+    for (const change of [{ kind: undefined }, { tag: '选片:二' }, { query: '0000' }]) {
+      await expect(gallery(root, cfg, config, { ...next, ...change })).rejects.toThrow('素材筛选参数无效');
+    }
+    await expect(gallery(root, { ...cfg, output: 'moved' }, config, next)).rejects.toThrow(
+      '素材筛选参数无效',
+    );
+    expect(scan.count).toBe(3);
+  });
   it('stops scanning after the client leaves', async () => {
     const { root, config, cfg } = await fixture();
     const controller = new AbortController();

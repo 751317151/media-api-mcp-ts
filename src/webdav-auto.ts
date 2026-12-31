@@ -102,12 +102,15 @@ export class WebDavAutoSync {
   }
 
   private async run(signal: AbortSignal) {
+    // 手动同步或保存会替换状态。此前发出的检查不能再启动传输或覆盖新结果。
+    const initial = this.status;
+    const obsolete = () => signal.aborted || this.status !== initial;
     let connection_revision: string | undefined;
     let remote: WebDavStatus | undefined;
     let result: AutoStatus['result'];
     try {
       const form = await webdavForm(this.path);
-      if (signal.aborted || this.saveDue) return;
+      if (obsolete()) return;
       connection_revision = form.revision;
       this.interval = form.interval_minutes * 60_000;
       if (form.source === 'none' || (!form.auto_pull && !form.auto_push)) {
@@ -117,7 +120,7 @@ export class WebDavAutoSync {
         return;
       }
       remote = await webdavStatus(this.path, form.revision, signal);
-      if (signal.aborted || this.saveDue) return;
+      if (obsolete()) return;
       result = remote.plan ?? 'retry';
       const auto = { signal, etag: remote.etag ?? null };
       if (remote.local_revision && result === 'push' && form.auto_push) {
@@ -135,6 +138,6 @@ export class WebDavAutoSync {
         result = 'conflict';
       else result = 'retry';
     }
-    if (!signal.aborted && !this.saveDue) this.publish({ result, remote, connection_revision });
+    if (!obsolete()) this.publish({ result, remote, connection_revision });
   }
 }

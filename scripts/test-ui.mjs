@@ -13,10 +13,12 @@ import { chromium } from 'playwright-core';
 import sharp from 'sharp';
 import { build } from 'vite';
 import { consoleServer } from '../dist/console.js';
+import { listenLoopback } from '../dist/core/loopback.js';
 import { receiptRoutes } from '../dist/tasks/routes.js';
 import { TaskStore } from '../dist/tasks/store.js';
 import { checkPlayback } from './test-preview.mjs';
-import { confirmHelpers, createDavMock, findBrowser } from './ui-support.mjs';
+import { checkWebdavTabs } from './test-webdav-ui.mjs';
+import { confirmHelpers, createDavMock, findBrowser, waitForMock } from './ui-support.mjs';
 
 const executablePath = findBrowser();
 const base = await realpath(await mkdtemp(join(tmpdir(), 'media-console-check-')));
@@ -33,19 +35,6 @@ let catalogMode = 'normal';
 const pendingModels = Promise.withResolvers();
 const slowUpload = Promise.withResolvers();
 const finishUpload = Promise.withResolvers();
-async function waitForMock({ promise }, event) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 12_000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 // 本地模拟 WebDAV：供控制台推送/拉取与冲突处理界面测试使用。
 const dav = createDavMock();
 const davState = dav.state;
@@ -107,10 +96,7 @@ try {
   const assets = join(base, 'web');
   await build({ build: { outDir: assets }, logLevel: 'error' });
   await mkdir(root);
-  await new Promise((resolve, reject) => {
-    provider.once('error', reject);
-    provider.listen(0, '127.0.0.1', resolve);
-  });
+  await listenLoopback(provider);
   await dav.listen();
   for (const key of Object.keys(process.env))
     if (key.startsWith('MEDIA_API_WEBDAV_')) delete process.env[key];
@@ -118,12 +104,13 @@ try {
   mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
   // 前半段按中文文案定位控件，避免 CI 浏览器的系统语言影响断言。
-  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1366, height: 940 } });
-  page.setDefaultTimeout(7000);
+  const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1366, height: 940 } });
+  context.setDefaultTimeout(7000);
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  context.on('page', (tab) => tab.on('pageerror', (e) => errors.push(e.message)));
+  const page = await context.newPage();
   const origin = new URL(mock.url).origin;
-  await page.route('**/*', (route) => {
+  await context.route('**/*', (route) => {
     if (new URL(route.request().url()).origin === origin) return route.continue();
     errors.push('Unexpected external request');
     return route.abort();
@@ -1132,6 +1119,21 @@ try {
   await failedSearch.waitFor({ state: 'hidden' });
   await loadedAssets();
   assert.equal(await page.locator('.asset-row').filter({ hasText: 'aabbccdd' }).count(), 120);
+  // 首屏中的文件消失后，按排序键续读仍能找到原来的第 121 项。
+  const tailName = '20261227000120-aabbccdd-aaa-1.png';
+  assert.equal(await page.getByText(tailName, { exact: true }).count(), 0);
+  await selectAll.check();
+  await rm(join(output, '20261227000000-aabbccdd-aaa-1.png'));
+  await button('加载更多').click();
+  await page.getByText(tailName, { exact: true }).waitFor();
+  assert.equal(await page.locator('.library-more').count(), 0);
+  assert.equal(await page.locator('.asset-select:checked').count(), 120);
+  await button('刷新素材列表').click();
+  await loadedAssets();
+  assert.equal(await page.locator('.asset-row').count(), 120);
+  assert.equal(await page.locator('.asset-select:checked').count(), 0);
+  assert.equal(await button('刷新素材列表').count(), 0);
+  await page.getByText(tailName, { exact: true }).waitFor();
   await searchAssets.fill('');
   await loadedAssets();
   await selectAll.check();
@@ -1555,47 +1557,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await page.getByRole('button', { name: '切换主题' }).click();
   assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'system');
-  // 恢复双向同步，模拟另一台电脑更新远端，再次打开后应只拉取，草稿不能被轮询丢弃。
-  await system('WebDAV 同步');
-  await autoPull.check();
-  await autoPush.check();
-  await button('保存 WebDAV 设置').click();
-  await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
-  await page.getByText('已与远端同步。', { exact: false }).waitFor();
-  assert.deepEqual(JSON.parse(davState.text), externalBudget);
-  const latest = { ...externalBudget, max_concurrency: 12 };
-  davState.text = JSON.stringify(latest);
-  davState.etag = '"another-device"';
-  const versionBefore = davState.version;
-  await page.reload();
-  await system('通用设置');
-  await page.waitForFunction(
-    () => document.querySelector('input[aria-label="进程并发数"]')?.value === '12',
-  );
-  assert.equal(davState.version, versionBefore);
-  assert.deepEqual(await readConfig(), latest);
-  await field('进程并发数').fill('13');
-  await button('保存设置').click();
-  await page.getByText('系统设置已保存。', { exact: true }).waitFor();
-  await button('WebDAV 同步').click();
-  await page.getByText('已自动推送本机配置。', { exact: true }).waitFor({ timeout: 12000 });
-  assert.equal(JSON.parse(davState.text).max_concurrency, 13);
-  assert.equal(davState.version, versionBefore + 1);
-  await writeFile(config, JSON.stringify({ ...latest, max_concurrency: 14 }));
-  davState.text = JSON.stringify({ ...latest, max_concurrency: 15 });
-  davState.etag = '"conflicting-device"';
-  await page.reload();
-  await button('处理同步冲突').click();
-  await page.getByText('两端都已修改。自动同步已暂停，请选择保留哪一份配置。', { exact: true }).waitFor();
-  await page.setViewportSize({ width: 320, height: 720 });
-  await capture('sync-conflict-mobile');
-  await page.setViewportSize({ width: 1290, height: 900 });
-  assert.equal((await readConfig()).max_concurrency, 14);
-  assert.equal(JSON.parse(davState.text).max_concurrency, 15);
-  await autoPull.uncheck();
-  await autoPush.uncheck();
-  await button('保存 WebDAV 设置').click();
-  await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
+  await checkWebdavTabs({ page, context, url: mock.url, config, davState, tailName, capture });
   // 环境变量配置只读，进入普通设置页不请求远端。
   process.env.MEDIA_API_WEBDAV_URL = davUrl;
   process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';
@@ -1622,7 +1584,7 @@ try {
   // Actions 摘要只标注测试位置和错误类别，避免把请求内容或页面文本带入注解。
   if (process.env.GITHUB_ACTIONS === 'true') {
     const frame = error?.stack?.match(
-      /[/\\]scripts[/\\](test-ui|test-preview|ui-support)\.mjs:(\d+):(\d+)/,
+      /[/\\]scripts[/\\](test-ui|test-preview|test-webdav-ui|ui-support)\.mjs:(\d+):(\d+)/,
     );
     if (frame) {
       const [, script, line, col] = frame;

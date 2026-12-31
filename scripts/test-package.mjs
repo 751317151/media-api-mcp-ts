@@ -49,6 +49,8 @@ try {
     'dist/console-preview.js',
     'dist/core/capabilities.js',
     'dist/core/json-worker.js',
+    'dist/core/loopback.js',
+    'dist/webdav-auto.js',
     'dist/web/index.html',
   ])
     assert.ok(

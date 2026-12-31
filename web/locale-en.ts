@@ -40,6 +40,9 @@ export const en: Record<string, string> = {
   '{} 秒': '{}s',
   '{} 项': '{} items',
   '已加载 {} / {} 项': 'Loaded {} of {} items',
+  '已加载的素材有变化。刷新列表会清空当前选择。':
+    'Previously loaded assets have changed. Refreshing the list clears the current selection.',
+  刷新素材列表: 'Refresh asset list',
   '{}仍有已移除模型的独立配置。请恢复模型，或在接口 JSON 中同步修改 model_settings。':
     '{} still has per-model settings for a removed model. Restore the model or update model_settings in Profile JSON.',
   '{}单次估价（美元）': '{} estimated cost per request (USD)',
@@ -741,6 +744,8 @@ export const en: Record<string, string> = {
     'The service responded but no file was found. Check the path and write permissions.',
   '已清除本机 WebDAV 连接。': 'Local WebDAV connection removed.',
   'WebDAV 连接已保存。': 'WebDAV connection saved.',
+  'WebDAV 连接已在其他页面更改，草稿已保留。请记录修改后刷新 WebDAV 状态。':
+    'The WebDAV connection changed in another tab. Your draft is preserved. Copy your changes before refreshing WebDAV status.',
   清除连接: 'Remove connection',
   '清除本机连接及已保存的 WebDAV 密码？远端文件和本地媒体配置会保留。':
     'Remove this local connection and its saved WebDAV password? The remote file and local media configuration will be kept.',

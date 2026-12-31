@@ -271,6 +271,50 @@ describe('WebDAV automatic synchronization', () => {
     await b.sync.check();
     expect(b.sync.status?.result).toBe('current');
   });
+  it('keeps a completed manual pull when an earlier background HEAD returns late', async () => {
+    const options: { text: string; beforeHead?: () => Promise<void> } = { text: v1 };
+    const dav = await davServer(options);
+    const b = await device(dav.url, v2);
+    await b.sync.check();
+    expect(b.sync.status?.result).toBe('choose');
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    options.beforeHead = () => {
+      delete options.beforeHead;
+      started.resolve();
+      return finish.promise;
+    };
+    const pending = b.sync.check();
+    try {
+      await started.promise;
+      b.sync.manual(await b.pull());
+      expect(b.sync.status?.result).toBe('current');
+    } finally {
+      finish.resolve();
+      await pending;
+    }
+    expect(b.sync.status).toMatchObject({ result: 'current', remote: { last_action: 'pull' } });
+    expect(await b.read()).toBe(v1);
+    await b.write(v3);
+    await b.sync.check();
+    expect(b.sync.status?.result).toBe('pushed');
+  });
+  it('reports the new local revision even if the verification HEAD fails after an automatic pull', async () => {
+    const options: { text: string; headStatus?: number; beforeGet: () => Promise<void> } = {
+      text: v1,
+      beforeGet: async () => {
+        options.headStatus = 503;
+      },
+    };
+    const dav = await davServer(options);
+    const b = await device(dav.url);
+    await b.sync.check();
+    expect(await b.read()).toBe(v1);
+    expect(b.sync.status).toMatchObject({
+      result: 'retry',
+      remote: { local_revision: revision(v1), last_action: 'pull', error: expect.stringContaining('503') },
+    });
+  });
   it('aborts a pending download on reconnect and ignores the old result', async () => {
     const downloading = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();

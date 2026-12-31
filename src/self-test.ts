@@ -11,6 +11,7 @@ import { CallToolResultSchema, ListRootsRequestSchema } from '@modelcontextproto
 import sharp from 'sharp';
 import { starter } from './core/config.js';
 import { requireThat, VERSION } from './core/errors.js';
+import { listenLoopback } from './core/loopback.js';
 import { toolList } from './tools.js';
 
 export async function selfTest() {
@@ -92,13 +93,8 @@ export async function selfTest() {
   }
   try {
     await Promise.all([a, b, folder].map((dir) => mkdir(dir)));
-    await new Promise<void>((resolve, reject) => {
-      mock.once('error', reject);
-      mock.listen(0, '127.0.0.1', resolve);
-    });
-    const addr = mock.address();
-    requireThat(addr && typeof addr === 'object', 'Loopback unavailable.');
-    const cfg = starter(`http://127.0.0.1:${addr.port}/v1`, 'mock', 'studio', 'none');
+    const port = await listenLoopback(mock);
+    const cfg = starter(`http://127.0.0.1:${port}/v1`, 'mock', 'studio', 'none');
     Object.assign(cfg.profiles.studio?.images.generate ?? {}, {
       poll: { path: 'tasks/{id}', interval: 1 },
     });

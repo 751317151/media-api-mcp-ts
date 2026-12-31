@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { onTestFinished } from 'vitest';
+import { listenLoopback } from '../src/core/loopback.js';
 export async function sandbox() {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'media-mcp-test-')));
   const root = join(base, 'space 项目');
@@ -45,6 +45,7 @@ export async function davServer(
     headStatus?: number;
     getStatus?: number;
     headAfterPut?: number;
+    beforeHead?: () => Promise<void>;
     beforeGet?: () => Promise<void>;
     beforePut?: () => Promise<void>;
     getBytes?: Buffer;
@@ -82,6 +83,7 @@ export async function davServer(
       return;
     }
     if (req.method === 'HEAD') {
+      await options.beforeHead?.();
       const headStatus = state.puts.length
         ? (options.headAfterPut ?? options.headStatus)
         : options.headStatus;
@@ -151,17 +153,15 @@ export async function davServer(
     res.writeHead(405);
     res.end();
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenLoopback(server);
   onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const { port } = server.address() as AddressInfo;
   return { url: `http://127.0.0.1:${port}`, state, server };
 }
 
 // 返回一个已关闭的本机地址，用于测试无法连接的分支。
 export async function closedUrl() {
   const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
+  const port = await listenLoopback(server);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return `http://127.0.0.1:${port}`;
 }

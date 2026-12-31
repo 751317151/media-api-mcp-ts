@@ -1,6 +1,21 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
+import { listenLoopback } from '../dist/core/loopback.js';
+
+export async function waitForMock({ promise }, event) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 12_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // 按环境变量、系统浏览器和 Playwright 自带浏览器顺序查找可用的 Chromium 可执行文件。
 export function findBrowser() {
@@ -40,6 +55,7 @@ export function createDavMock(path = '/ui-config.json') {
     const body = Buffer.concat(chunks).toString('utf8');
     if (req.url !== path) return res.writeHead(404).end();
     if (req.method === 'HEAD' || req.method === 'GET') {
+      if (req.method === 'GET') await state.beforeGet?.();
       if (state.text === null) return res.writeHead(404).end();
       res.writeHead(200, {
         etag: state.etag,
@@ -63,11 +79,7 @@ export function createDavMock(path = '/ui-config.json') {
   return {
     server,
     state,
-    listen: () =>
-      new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-      }),
+    listen: () => listenLoopback(server),
     close: () => {
       server.closeAllConnections();
       server.close();

@@ -25,7 +25,7 @@ import { type Reference, useTestState } from './studio-shared.js';
 import { SubmissionPanel, useSubmission } from './submission.js';
 import { cycleTheme, initTheme, subscribe as subscribeTheme, themeSnapshot } from './theme.js';
 import { type ActivityQuery, rootName, type Save, type State } from './ui.js';
-import { useAutoStatus } from './webdav-status.js';
+import { notifyTabs, useAutoStatus } from './webdav-status.js';
 import './styles.css';
 import './profiles.css';
 import './models.css';
@@ -86,6 +86,7 @@ function App() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [syncRefresh, setSyncRefresh] = useState(0);
   const [openSync, setOpenSync] = useState(0);
   const [activityTick, setActivityTick] = useState(0);
   const [activityQuery, setActivityQuery] = useState<ActivityQuery>({
@@ -106,7 +107,7 @@ function App() {
   const [studioSeen, setStudioSeen] = useState(page === 'studio');
   const submission = useSubmission(data, page === 'activity' || page === 'studio');
   const latestRead = useRef(0);
-  const autoChanged = useAutoStatus(data, setData, busy, latestRead, setRefresh);
+  const autoChanged = useAutoStatus(data, setData, busy, latestRead, setSyncRefresh);
   const readFailures = useRef(0);
   const [failureCount, setFailureCount] = useState(0);
   const clearFailures = useCallback(() => {
@@ -178,7 +179,7 @@ function App() {
         if (!abort.signal.aborted) setBusy(false);
       });
     return () => abort.abort();
-  }, [refresh]);
+  }, [refresh, syncRefresh]);
   // 切换页面或筛选时取消旧请求。修订号改变时一起替换配置和预算，保留编辑器内的草稿。
   const activityRevision = page === 'activity' && !busy ? data?.revision : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: 定时器和取消操作都可触发读取。
@@ -235,8 +236,15 @@ function App() {
       });
     return () => abort.abort();
   }, [activityRevision, activityQuery, activityTick, clearFailures, recordFailure]);
-  async function applyConfigResponse(response: Response) {
-    const next: State = await response.json();
+  async function applyConfigResponse(pending: Promise<Response>) {
+    const started = latestRead.current;
+    const next: State = await (await pending).json();
+    notifyTabs(next.webdav && !next.auto_sync ? 'manual' : 'workspace');
+    // 写入已成功，但等待响应期间另一页可能又保存了配置。只用重新读取的快照更新工作区。
+    if (started !== latestRead.current) {
+      setSyncRefresh((n) => n + 1);
+      return next;
+    }
     latestRead.current++;
     clearFailures();
     setError('');
@@ -246,7 +254,7 @@ function App() {
     return next;
   }
   const save: Save = async (json, revision, { credential, remove, confirm_history } = {}) => {
-    const r = await request('/api/config', {
+    const r = request('/api/config', {
       method: remove ? 'DELETE' : 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(
@@ -256,7 +264,7 @@ function App() {
     return applyConfigResponse(r);
   };
   const restore: Restore = async (input) => {
-    const r = await request('/api/config/restore', {
+    const r = request('/api/config/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -271,7 +279,7 @@ function App() {
     force = false,
     confirm_history?: string,
   ) => {
-    const r = await request('/api/webdav', {
+    const r = request('/api/webdav', {
       method: 'POST',
       // 一次上传可能包含两次 HEAD（各自可回退 GET）和一次 PUT。
       timeoutMs: 85_000,
@@ -438,7 +446,14 @@ function App() {
             />
           ) : (
             <Library
-              key={refresh}
+              // 后台同步保留筛选、选择和标签草稿。显式刷新或素材目录变化才重建列表。
+              key={JSON.stringify([
+                refresh,
+                !!data.config,
+                data.config?.output,
+                data.config?.outputs?.video,
+                data.config?.outputs?.audio,
+              ])}
               onUse={(item, revision) => {
                 const reference = {
                   id: crypto.randomUUID(),

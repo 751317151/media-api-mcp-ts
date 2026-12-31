@@ -380,7 +380,14 @@ export function createHandler({
             '素材筛选参数无效。',
           );
           if (!existsSync(path))
-            return respond(200, { items: [], total: 0, all_total: 0, next_offset: null, tags: [] });
+            return respond(200, {
+              items: [],
+              total: 0,
+              all_total: 0,
+              next_offset: null,
+              next_cursor: null,
+              tags: [],
+            });
           const stop = new AbortController();
           res.once('close', () => stop.abort());
           if (res.destroyed) return;
@@ -391,6 +398,7 @@ export function createHandler({
             tag: params.get('tag') || undefined,
             sort: sort as 'newest' | 'largest' | 'name' | undefined,
             offset: count('offset'),
+            cursor: params.get('cursor') ?? undefined,
             limit: count('limit'),
           });
           if (!res.destroyed) respond(200, result);

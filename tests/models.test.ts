@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { consoleServer } from '../src/console.js';
 import { starter } from '../src/core/config.js';
 import { MiB } from '../src/core/errors.js';
+import { listenLoopback } from '../src/core/loopback.js';
 import { modelLookup, providerModels } from '../src/providers/models.js';
 import { sandbox } from './support.js';
 
@@ -28,10 +29,8 @@ async function fixture(handler: RequestListener) {
     res.setHeader('Content-Type', 'application/json');
     handler(req, res);
   });
-  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
-  const address = api.address();
-  if (!address || typeof address === 'string') throw Error('no listener');
-  const base_url = `http://127.0.0.1:${address.port}/v1/`;
+  const port = await listenLoopback(api);
+  const base_url = `http://127.0.0.1:${port}/v1/`;
   const { url, server } = await consoleServer(root, 0, config);
   onTestFinished(() => {
     for (const listener of [server, api]) {

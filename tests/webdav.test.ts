@@ -460,6 +460,7 @@ describe('console WebDAV sync', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).webdav).toMatchObject({
       synced: false,
+      local_revision: revision,
       error: expect.stringContaining(step === 'metadata' ? '无法保存同步记录' : '503'),
     });
     expect(dav.state.text).toBe(text);

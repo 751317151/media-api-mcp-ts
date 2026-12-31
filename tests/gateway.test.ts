@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { listenLoopback } from '../src/core/loopback.js';
 import type { Network } from '../src/core/transport.js';
 import { Gateway } from '../src/gateway.js';
 import { httpServer } from '../src/server.js';
@@ -54,14 +55,12 @@ async function fixture() {
       res.end(key);
     }
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = await listenLoopback(server);
   onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') throw Error('no port');
-  const base_url = `http://127.0.0.1:${addr.port}/v1`;
+  const base_url = `http://127.0.0.1:${port}/v1`;
   const auth = { type: 'header', key_env: 'LOCAL_TEST_KEY', header: 'X-Media-Key' };
   const cfg = {
     version: 2,

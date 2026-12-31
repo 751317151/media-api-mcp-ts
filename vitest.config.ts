@@ -8,6 +8,8 @@ export default defineConfig({
   test: {
     root: project,
     setupFiles: ['./tests/setup.ts'],
+    // Windows 下多个套件还会启动独立的 stdio、JSON 和凭据进程，限制同时冷启动的数量。
+    maxWorkers: process.platform === 'win32' ? 2 : undefined,
     testTimeout: 15000,
     coverage: {
       provider: 'v8',
@@ -23,6 +25,7 @@ export default defineConfig({
         'web/task-cancel.tsx',
         'web/submission.tsx',
         'web/api.ts',
+        'web/webdav-status.ts',
       ],
       reporter: ['text', 'html', 'json-summary'],
       thresholds: { lines: 90, statements: 90, branches: 90, functions: 90 },

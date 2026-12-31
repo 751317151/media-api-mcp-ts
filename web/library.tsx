@@ -20,6 +20,7 @@ type FilesResponse = {
   total: number;
   all_total: number;
   next_offset: number | null;
+  next_cursor?: string | null;
   tags: string[];
 };
 
@@ -108,9 +109,10 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   const [kind, setKind] = useState('');
   const [sort, setSort] = useState('newest');
   const [reloadTick, setReloadTick] = useState(0);
+  const [directoryChanged, setDirectoryChanged] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState<'initial' | 'refresh' | 'more' | 'idle'>('initial');
-  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [nextPage, setNextPage] = useState<{ offset: number; cursor?: string | null }>();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDraft, setBatchDraft] = useState('');
   const [batchBusy, setBatchBusy] = useState(false);
@@ -129,13 +131,14 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   const pages = useRef<AbortController | null>(null);
   // 首屏和后续页共享当前筛选的取消信号。去重不会改变服务端给出的下一页位置。
   const loadPage = useCallback(
-    async (offset: number, signal: AbortSignal) => {
+    async (offset: number, signal: AbortSignal, cursor?: string | null) => {
       if (signal.aborted) return;
       const params = new URLSearchParams({
         sort,
         offset: String(offset),
         limit: String(GALLERY_PAGE_SIZE),
       });
+      if (cursor) params.set('cursor', cursor);
       if (query.trim()) params.set('query', query.trim());
       if (kind) params.set('kind', kind);
       if (tag) params.set('tag', tag);
@@ -145,6 +148,9 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
         const response = await request(`/api/files?${params}`, { signal });
         const data = (await response.json()) as FilesResponse;
         if (signal.aborted) return;
+        // 前面的项目数变化时仍按游标续读。由用户决定何时刷新，避免清空跨页选择。
+        if (cursor && (data.next_offset ?? data.total) - data.items.length !== offset)
+          setDirectoryChanged(true);
         setItems((current) => {
           if (!offset) return data.items;
           const seen = new Set(current.map((item) => item.asset_id));
@@ -153,14 +159,16 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
         setTotal(data.total);
         setAllTotal(data.all_total);
         setAllTags(data.tags);
-        setNextOffset(data.next_offset);
+        setNextPage(
+          data.next_offset === null ? undefined : { offset: data.next_offset, cursor: data.next_cursor },
+        );
       } catch (e) {
         if (signal.aborted) return;
         // 首屏失败时旧结果属于上次筛选。后续页失败只需重试该页，保留当前选择。
         if (!offset) {
           setItems([]);
           setTotal(0);
-          setNextOffset(null);
+          setNextPage(undefined);
         }
         setError((e as Error).message);
       } finally {
@@ -175,7 +183,8 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
     const controller = new AbortController();
     pages.current = controller;
     setError('');
-    setNextOffset(null);
+    setDirectoryChanged(false);
+    setNextPage(undefined);
     setSelectedIds(new Set());
     setLoading((current) => (current === 'initial' ? current : 'refresh'));
     const timer = window.setTimeout(() => void loadPage(0, controller.signal), query.trim() ? 250 : 0);
@@ -186,7 +195,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
   }, [loadPage, query, reloadTick]);
   const refreshing = loading === 'refresh';
   const retryPage = () => {
-    if (nextOffset !== null && pages.current) void loadPage(nextOffset, pages.current.signal);
+    if (nextPage && pages.current) void loadPage(nextPage.offset, pages.current.signal, nextPage.cursor);
     else setReloadTick((n) => n + 1);
   };
   const needle = query.trim().toLowerCase();
@@ -328,6 +337,19 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
       <Heading overline="WORKSPACE / LIBRARY" title={tr('项目素材')}>
         {tr('查看当前工作区的素材，支持筛选、排序与分批加载。预览从本机读取，不会重新访问供应商。')}
       </Heading>
+      {directoryChanged && (
+        <p role="status" className="notice">
+          {tr('已加载的素材有变化。刷新列表会清空当前选择。')}{' '}
+          <button
+            type="button"
+            className="secondary"
+            disabled={batchBusy || loading !== 'idle'}
+            onClick={() => setReloadTick((n) => n + 1)}
+          >
+            {tr('刷新素材列表')}
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="notice error">
           {error}{' '}
@@ -380,7 +402,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
               </select>
             </label>
             <span className="count" aria-live="polite">
-              {!refreshing && filtered.length < total
+              {!refreshing && nextPage && filtered.length < total
                 ? tr('已加载 {} / {} 项', filtered.length, total)
                 : tr('{} 项', filtered.length)}
             </span>
@@ -500,7 +522,7 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
           ) : error ? null : (
             <Empty>{tr('没有符合筛选条件的素材。')}</Empty>
           )}
-          {nextOffset !== null && (
+          {nextPage && (
             <div className="library-more">
               <button type="button" className="secondary" disabled={loading !== 'idle'} onClick={retryPage}>
                 {loading === 'more' ? tr('加载中…') : tr('加载更多')}

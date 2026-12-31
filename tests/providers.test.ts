@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig, resolveModel } from '../src/core/config.js';
+import { listenLoopback } from '../src/core/loopback.js';
 import { Gateway } from '../src/gateway.js';
 import { pollEndpoint } from '../src/providers/endpoints.js';
 import { makePng, sandbox, wav } from './support.js';
@@ -36,14 +37,12 @@ async function setup(name: string) {
         .writeHead(current ? 200 : 500, { 'Content-Type': 'application/json' })
         .end(JSON.stringify(current));
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenLoopback(server);
   onTestFinished(() => {
     server.closeAllConnections();
     server.close();
   });
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') throw Error('No address');
-  const base = `http://127.0.0.1:${addr.port}${new URL(profile.base_url).pathname}`;
+  const base = `http://127.0.0.1:${port}${new URL(profile.base_url).pathname}`;
   profile.base_url = base;
   vi.stubEnv(profile.auth.key_env, 'local-only');
   vi.stubEnv('MEDIA_API_TASK_KEY', randomBytes(32).toString('base64'));

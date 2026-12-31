@@ -454,13 +454,15 @@ async function finishSync(
       url: settings.url,
       path: settings.path,
       synced: false,
+      local_revision: local,
       error: localize(
         '配置已传输，但无法保存同步记录。请先核对两端配置。',
         'Transfer completed, but the sync record could not be saved. Check both copies.',
       ),
     };
   }
-  return statusFor(path, settings);
+  // 传输已完成。即使后续远端核对失败，也要让控制台发现刚写入的本地配置。
+  return { local_revision: local, ...(await statusFor(path, settings)) };
 }
 // 上传当前本地配置到 WebDAV；沿用本地修订号保护，并记录远端 ETag 以发现其他设备的修改。
 export async function webdavPush(

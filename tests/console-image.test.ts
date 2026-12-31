@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { consoleServer } from '../src/console.js';
+import { listenLoopback } from '../src/core/loopback.js';
 import { Gateway } from '../src/gateway.js';
 import { makePng, sandbox, wav } from './support.js';
 
@@ -30,14 +31,12 @@ async function studio(single = false) {
     if (req.url?.includes('/audio')) return res.writeHead(200, { 'Content-Type': 'audio/wav' }).end(wav());
     res.writeHead(200, { 'Content-Type': 'image/png' }).end(output);
   });
-  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+  const port = await listenLoopback(api);
   onTestFinished(() => {
     responses.resolve();
     api.closeAllConnections();
     api.close();
   });
-  const addr = api.address();
-  if (!addr || typeof addr === 'string') throw Error('No loopback server');
   const route = single
     ? { path: 'transform', image_encoding: 'data_uri' }
     : { path: 'transform', transport: 'multipart' };
@@ -46,7 +45,7 @@ async function studio(single = false) {
     default: 'studio',
     profiles: {
       studio: {
-        base_url: `http://127.0.0.1:${addr.port}/v1`,
+        base_url: `http://127.0.0.1:${port}/v1`,
         model: 'ref-model',
         auth: { type: 'none' },
         images: {

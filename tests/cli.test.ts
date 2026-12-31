@@ -279,15 +279,11 @@ describe('actual MCP protocol', () => {
   });
   it('negotiates stdio while a startup pull is pending and waits for it before listing models', async () => {
     const { config, base } = await sandbox();
-    const downloading = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const text = JSON.stringify(starter('https://studio.example/v1', 'stdio-sync', 'studio', 'none'));
     const dav = await davServer({
       text,
-      beforeGet: () => {
-        downloading.resolve();
-        return finish.promise;
-      },
+      beforeGet: () => finish.promise,
     });
     const client = new Client({ name: 'test', version: '1.0' });
     const transport = new StdioClientTransport({
@@ -307,7 +303,8 @@ describe('actual MCP protocol', () => {
     });
     try {
       await client.connect(transport);
-      await downloading.promise;
+      // 请求未到达时及时报告实际调用，仍能进入 finally 关闭子进程并释放临时目录。
+      await vi.waitFor(() => expect(dav.state.requests).toContain('GET /config.json'), { timeout: 5000 });
       expect((await client.listTools()).tools).toHaveLength(toolList.length);
       const first = client.callTool({ name: 'media_list_models', arguments: {} });
       // 同一条连接后发的工具清单也应在传输完成前返回。

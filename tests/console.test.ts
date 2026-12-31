@@ -953,7 +953,24 @@ describe('local operator console', () => {
     const nextPage = await files('?sort=name&offset=2&limit=2');
     expect(nextPage).toMatchObject({ total: 3, next_offset: null });
     expect(nextPage.items.map((item: { name: string }) => item.name)).toEqual([names[2]]);
-    for (const bad of ['?kind=text', '?sort=old', '?offset=-1', '?limit=1.5', '?limit=abc']) {
+    const cursor = encodeURIComponent(byName.next_cursor);
+    const continued = await files(`?sort=name&offset=3&cursor=${cursor}`);
+    expect(continued).toEqual(nextPage);
+    for (const bad of [
+      '?kind=text',
+      '?sort=old',
+      '?offset=-1',
+      '?limit=1.5',
+      '?limit=abc',
+      '?cursor=',
+      `?cursor=${cursor}`,
+      `?sort=name&cursor=${cursor}:extra`,
+      `?sort=name&kind=audio&cursor=${cursor}`,
+      `?sort=name&query=abc&cursor=${cursor}`,
+      `?sort=name&tag=other&cursor=${cursor}`,
+      '?sort=name&cursor=name:image:bad:0',
+      `?sort=largest&cursor=largest:image:${names[0]}:-1`,
+    ]) {
       const response = await call(`/api/files${bad}`);
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: '素材筛选参数无效。' });

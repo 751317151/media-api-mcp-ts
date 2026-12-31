@@ -16,6 +16,7 @@ import { Field } from './fields.js';
 import { tr } from './i18n.js';
 import { historyChange, savedDays } from './restore.js';
 import { type State, time, type WebDavStatus } from './ui.js';
+import { watchTabs } from './webdav-status.js';
 
 export type WebDavAction = (
   action: 'push' | 'pull',
@@ -108,6 +109,11 @@ export function WebDavPanel({
   const [webdavNotice, setWebdavNotice] = useState<{ text: string; error?: boolean }>();
   const [statusInfo, setStatus] = useState<WebDavStatus>();
   const [refresh, setRefresh] = useState(0);
+  const [loaded, setLoaded] = useState(0);
+  const connectionChanges = useRef(0);
+  const statusRead = useRef<AbortController | undefined>(undefined);
+  const [manualSync, setManualSync] = useState(0);
+  const stale = loaded !== refresh;
   const [reloading, setReloading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const finished = useRef<WebDavStatus | undefined>(undefined);
@@ -121,8 +127,11 @@ export function WebDavPanel({
     automatic && connection.revision === data.auto_sync?.connection_revision ? data.auto_sync : undefined;
   const autoRemote = auto?.remote;
   useEffect(() => {
-    if (autoRemote && !syncing) setStatus(autoRemote);
-  }, [autoRemote, syncing]);
+    if (!autoRemote || syncing || stale) return;
+    // 连接面板早先发出的远端查询可能晚于后台同步完成。
+    statusRead.current?.abort();
+    setStatus(autoRemote);
+  }, [autoRemote, syncing, stale]);
   useEffect(() => onDirty(edited), [edited, onDirty]);
   function reset() {
     setDraft(undefined);
@@ -130,17 +139,32 @@ export function WebDavPanel({
     setHasInput(false);
     setWebdavNotice(undefined);
   }
-  // 只在访问 WebDAV 页面时读取连接。主动刷新发生在放弃草稿之后。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 手动刷新重新读取本机连接，避免后台响应改写输入框。
+  useEffect(
+    () =>
+      watchTabs((change) => {
+        // 仅手动同步时没有自动状态可用。同一修订号重新上传也需要刷新同步记录。
+        if (change === 'manual') setManualSync((n) => n + 1);
+        if (change !== 'connection') return;
+        connectionChanges.current++;
+        setRefresh((n) => n + 1);
+        setConfirm(undefined);
+        setWebdavNotice(undefined);
+        setStatus(undefined);
+      }),
+    [],
+  );
+  // 旧连接有修改时保留表单和密码框，直到用户主动放弃。读取中的变更会取消旧请求。
   useEffect(() => {
-    if (!active || connection) return;
+    if (!active || (connection && !stale) || edited || operation || syncing) return;
     const abort = new AbortController();
     setLoadError('');
     setReloading(true);
     void request('/api/webdav/settings', { signal: abort.signal })
       .then((r) => r.json())
       .then((settings: Connection) => {
-        if (!abort.signal.aborted) setConnection(settings);
+        if (abort.signal.aborted) return;
+        setLoaded(refresh);
+        setConnection(settings);
       })
       .catch((e) => {
         if (!abort.signal.aborted) setLoadError((e as Error).message);
@@ -149,16 +173,17 @@ export function WebDavPanel({
         if (!abort.signal.aborted) setReloading(false);
       });
     return () => abort.abort();
-  }, [active, connection, refresh]);
+  }, [active, connection, refresh, stale, edited, operation, syncing]);
   // 连接和本地配置任一改变都需要重新核对。推拉操作的响应已包含远端状态。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅重新核对已保存的连接，不随输入框变化发送请求。
   useEffect(() => {
-    if (!active || !connection || connection.source === 'none' || syncing) return;
+    if (!active || !connection || connection.source === 'none' || syncing || stale) return;
     if (finished.current && finished.current === data.webdav) {
       finished.current = undefined;
       return;
     }
     const abort = new AbortController();
+    statusRead.current = abort;
     setStatus(undefined);
     void request(`/api/webdav?connection_revision=${connection.revision}`, {
       signal: abort.signal,
@@ -172,9 +197,11 @@ export function WebDavPanel({
         if (!abort.signal.aborted) setStatus({ configured: false, error: (e as Error).message });
       });
     return () => abort.abort();
-  }, [active, connection, syncing, data.revision, data.webdav]);
+  }, [active, connection, syncing, data.revision, data.webdav, stale, manualSync]);
   function refreshConnection() {
     function reload() {
+      // 重新读取会卸载弹窗，不能等原生 close 事件清空确认请求。
+      setConfirm(undefined);
       reset();
       setConnection(undefined);
       setStatus(undefined);
@@ -198,9 +225,10 @@ export function WebDavPanel({
     setWebdavNotice(undefined);
   }
   async function submit(action: Operation) {
-    if (!connection || !value || busy || environment) return;
+    if (!connection || !value || busy || environment || stale) return;
     const test = action === 'test';
     const clear = action === 'clear';
+    const started = connectionChanges.current;
     setOperation(action);
     setWebdavNotice(undefined);
     try {
@@ -227,6 +255,7 @@ export function WebDavPanel({
       });
       if (test) {
         const { exists } = await response.json();
+        if (started !== connectionChanges.current) return;
         setWebdavNotice({
           text: exists
             ? tr('连接成功，已找到远端文件。')
@@ -235,6 +264,7 @@ export function WebDavPanel({
         return;
       }
       const next: Connection = await response.json();
+      if (started !== connectionChanges.current) return;
       reset();
       setConnection(next);
       autoChanged(!clear && (next.auto_pull || next.auto_push) ? next.revision : undefined);
@@ -245,7 +275,8 @@ export function WebDavPanel({
           : { text: clear ? tr('已清除本机 WebDAV 连接。') : tr('WebDAV 连接已保存。') },
       );
     } catch (e) {
-      setWebdavNotice({ text: (e as Error).message, error: true });
+      if (started === connectionChanges.current)
+        setWebdavNotice({ text: (e as Error).message, error: true });
     } finally {
       setOperation(undefined);
     }
@@ -262,6 +293,7 @@ export function WebDavPanel({
   // 上传只读取保存过的文件。包括上传期间的编辑，只有确认拉取才放弃草稿。
   async function runWebdav(action: 'push' | 'pull', force = false, confirmHistory?: string) {
     if (!connection) return;
+    const started = connectionChanges.current;
     setSyncing(true);
     if (action === 'pull') setSaving(true);
     setWebdavNotice(undefined);
@@ -269,12 +301,14 @@ export function WebDavPanel({
     try {
       const next = await webdav(action, data.revision, connection.revision, force, confirmHistory);
       if (action === 'pull') onPull();
+      if (started !== connectionChanges.current) return;
       setStatus(next.webdav);
       finished.current = next.webdav;
       setWebdavNotice({
         text: action === 'push' ? tr('已上传配置到 WebDAV。') : tr('已从 WebDAV 拉取配置。'),
       });
     } catch (e) {
+      if (started !== connectionChanges.current) return;
       const failure = e as Error & { code?: string };
       if (action === 'pull' && e instanceof HistoryConfirmation) {
         setConfirm({
@@ -306,7 +340,7 @@ export function WebDavPanel({
     }
   }
   function confirmWebdav(action: 'push' | 'pull') {
-    if (!connection || connection.source === 'none' || edited) return;
+    if (!connection || connection.source === 'none' || edited || stale) return;
     const target = `${connection.url}/${connection.path}`;
     if (action === 'push') {
       setConfirm({
@@ -339,7 +373,7 @@ export function WebDavPanel({
       {tr('刷新 WebDAV 状态')}
     </button>
   );
-  if (!connection || !value)
+  if (!connection || !value || (stale && !edited))
     return (
       <div className="panel">
         {loadError ? (
@@ -378,7 +412,12 @@ export function WebDavPanel({
           void submit('save');
         }}
       >
-        <fieldset disabled={busy || environment} className="form-content">
+        {stale && edited && (
+          <p role="alert" className="notice error">
+            {tr('WebDAV 连接已在其他页面更改，草稿已保留。请记录修改后刷新 WebDAV 状态。')}
+          </p>
+        )}
+        <fieldset disabled={busy || environment || stale} className="form-content">
           <div className="provider-head">
             <h2>
               <Plug size={18} />
@@ -540,7 +579,7 @@ export function WebDavPanel({
                 {connection.url}/{connection.path}
               </code>
             </p>
-            {syncing || !statusInfo ? (
+            {stale ? null : syncing || !statusInfo ? (
               <p className="field-help" role="status">
                 {syncing ? tr('正在同步配置…') : tr('正在读取 WebDAV 状态…')}
               </p>
@@ -560,7 +599,7 @@ export function WebDavPanel({
                 {typeof statusInfo.bytes === 'number' && ` · ${statusInfo.bytes} B`}
               </p>
             )}
-            {message && !syncing && (
+            {message && !syncing && !stale && (
               <p className={warning ? 'notice error' : 'field-help'} role={warning ? 'alert' : 'status'}>
                 {message}
               </p>
@@ -594,7 +633,7 @@ export function WebDavPanel({
               <button
                 type="button"
                 className="secondary"
-                disabled={busy || edited || !data.config}
+                disabled={busy || stale || edited || !data.config}
                 onClick={() => confirmWebdav('push')}
               >
                 <CloudUpload size={16} />
@@ -603,7 +642,7 @@ export function WebDavPanel({
               <button
                 type="button"
                 className="secondary"
-                disabled={busy || edited || statusInfo?.exists === false}
+                disabled={busy || stale || edited || statusInfo?.exists === false}
                 onClick={() => confirmWebdav('pull')}
               >
                 <CloudDownload size={16} />

@@ -2,6 +2,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listenLoopback } from '../src/core/loopback.js';
 import { Trace } from '../src/core/trace.js';
 import { download, type Network, ProviderClient, publicAddress, type Wire } from '../src/core/transport.js';
 import { sandbox, wav } from './support.js';
@@ -174,10 +175,8 @@ describe('provider', () => {
       }
       res.end(JSON.stringify({ ok: true }));
     });
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') throw Error('no port');
-    const base = `http://127.0.0.1:${addr.port}`;
+    const port = await listenLoopback(server);
+    const base = `http://127.0.0.1:${port}`;
     const trace = new Trace();
     const client = new ProviderClient(trace, cancel());
     const call = (path: string, method: 'GET' | 'DELETE' | 'POST' = 'GET', limit = 900) =>

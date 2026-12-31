@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { configPath } from './core/config.js';
 import { MiB, requireThat, VERSION } from './core/errors.js';
+import { listenLoopback } from './core/loopback.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
 import { toolList } from './tools.js';
@@ -112,13 +113,7 @@ export async function httpServer(root: string, port: number, token = process.env
       else res.end();
     }
   });
-  await new Promise<void>((resolve, reject) => {
-    http.once('error', reject);
-    http.listen(port, '127.0.0.1', () => {
-      http.off('error', reject);
-      resolve();
-    });
-  });
+  await listenLoopback(http, port);
   http.once('close', () => auto.stop());
   ready = auto.check();
   await ready;

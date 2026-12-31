@@ -6,6 +6,7 @@ import { createHandler } from './console-routes.js';
 import { configPath } from './core/config.js';
 import { requireThat, setTranslator } from './core/errors.js';
 import { translate } from './core/locale.js';
+import { listenLoopback } from './core/loopback.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
 import { WebDavAutoSync } from './webdav-auto.js';
@@ -27,16 +28,8 @@ export async function consoleServer(
   const roots = [pathToFileURL(root).href];
   const auto = new WebDavAutoSync(path);
   const server = createServer(createHandler({ root, path, assets, expected, gateway, roots, auto }));
+  const boundPort = await listenLoopback(server, port);
   server.once('close', () => auto.stop());
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-  const address = server.address();
-  requireThat(address && typeof address === 'object', '本地控制台启动失败。');
   await auto.check();
-  return { server, url: `http://127.0.0.1:${address.port}/#${token}` };
+  return { server, url: `http://127.0.0.1:${boundPort}/#${token}` };
 }
