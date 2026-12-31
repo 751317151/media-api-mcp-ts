@@ -1,5 +1,5 @@
 import { Image, Images, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { GALLERY_PAGE_SIZE, MAX_TAG_BATCH } from '../src/core/limits.js';
 import { request } from './api.js';
 import { tr } from './i18n.js';
@@ -169,8 +169,9 @@ export function Library({ onUse }: { onUse: (item: Item, revision: string) => vo
     },
     [query, kind, tag, sort],
   );
+  // 筛选变更后在绘制前取消旧请求、清空选择并标记刷新，防止旧列表被当成新结果。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 保存标签后重新读取目录。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     pages.current = controller;
     setError('');

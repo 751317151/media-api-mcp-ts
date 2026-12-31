@@ -721,9 +721,19 @@ try {
   await capture('studio');
   await field('提示词').fill('保留第一张的构图，参考第二张的色调');
   await button('从项目素材选择').click();
-  await field('素材标签').selectOption('选片');
+  const loadedAssets = () => page.locator('.library-list[aria-busy="false"]').waitFor();
+  // 在同一次变更中检查列表状态，避免旧结果短暂标成已加载。
+  const filterBusy = await field('素材标签').evaluate(async (select) => {
+    select.value = '选片';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+    return select.closest('.library-list').getAttribute('aria-busy');
+  });
+  assert.equal(filterBusy, 'true');
+  await loadedAssets();
   assert.equal(await page.locator('.asset-row').count(), 1);
   await field('素材标签').selectOption('');
+  await loadedAssets();
   await page.getByText(name, { exact: true }).click();
   await button('用于接口测试').click();
   const first = page.getByRole('img', { name: `参考图 1 · ${name}` });
@@ -918,7 +928,6 @@ try {
   const selectAll = page.getByLabel('全选', { exact: true });
   const filters = page.locator('.library-filters');
   const searchAssets = filters.getByPlaceholder('按文件名筛选');
-  const loadedAssets = () => page.locator('.library-list[aria-busy="false"]').waitFor();
   // 旧的第二页晚于新筛选到达，不能恢复旧的总数或带入隐藏的选择。
   const delayedPage = Promise.withResolvers();
   const releasePage = Promise.withResolvers();
