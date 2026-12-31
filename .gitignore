@@ -9,6 +9,8 @@ release/
 config.json
 config.json.bak
 config.json.lock
+*.webdav-settings.json
+*.webdav.json
 *.sqlite*
 *.part
 art_source/

@@ -8,6 +8,7 @@ import {
   Moon,
   Radio,
   RefreshCw,
+  Settings,
   Settings2,
   Sun,
 } from 'lucide-react';
@@ -17,10 +18,10 @@ import { ACTIVITY_PAGE_SIZE } from '../src/core/limits.js';
 import { Activity } from './activity.js';
 import { initialPage, legacyStudio, localRetryDelays, request } from './api.js';
 import { locale, setLocale, subscribe, tr } from './i18n.js';
-import type { Reference } from './image-studio.js';
 import { Library } from './library.js';
 import { Overview } from './overview.js';
 import type { Restore } from './restore.js';
+import { type Reference, useTestState } from './studio-shared.js';
 import { SubmissionPanel, useSubmission } from './submission.js';
 import { cycleTheme, initTheme, subscribe as subscribeTheme, themeSnapshot } from './theme.js';
 import { type ActivityQuery, rootName, type Save, type State } from './ui.js';
@@ -35,7 +36,7 @@ const InterfaceTest = lazy(() => import('./image-studio.js').then((m) => ({ defa
 // 在首次渲染前应用主题，避免先显示浅色再切换。
 initTheme();
 
-type Page = 'overview' | 'config' | 'studio' | 'activity' | 'library';
+type Page = 'overview' | 'config' | 'studio' | 'activity' | 'library' | 'settings';
 // 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 const tabs = [
   {
@@ -66,6 +67,13 @@ const tabs = [
     },
     icon: GalleryHorizontalEnd,
   },
+  {
+    key: 'settings',
+    get label() {
+      return tr('系统设置');
+    },
+    icon: Settings,
+  },
 ] as const;
 
 function App() {
@@ -84,9 +92,15 @@ function App() {
     history_offset: 0,
   });
   const [activityBusy, setActivityBusy] = useState(false);
-  const [testAction, setTestAction] = useState(legacyStudio ? 'image_to_image' : '');
-  const [references, setReferences] = useState<Reference[]>([]);
-  const [configSeen, setConfigSeen] = useState(page === 'config' || page === 'studio');
+  const [testProfile, setTestProfile] = useState<string>();
+  const [testAction, setTestAction] = useTestState(
+    testProfile,
+    !testProfile && legacyStudio ? 'image_to_image' : '',
+  );
+  const [references, setReferences] = useTestState<Reference[]>(testProfile, []);
+  const [configSeen, setConfigSeen] = useState(
+    page === 'config' || page === 'studio' || page === 'settings',
+  );
   const [studioSeen, setStudioSeen] = useState(page === 'studio');
   const submission = useSubmission(data, page === 'activity' || page === 'studio');
   const latestRead = useRef(0);
@@ -106,7 +120,7 @@ function App() {
     document.title = tr('Media API MCP · 本地控制台');
   }, [lang]);
   useEffect(() => {
-    if (page === 'config' || page === 'studio') setConfigSeen(true);
+    if (page === 'config' || page === 'studio' || page === 'settings') setConfigSeen(true);
     if (page === 'studio') setStudioSeen(true);
   }, [page]);
   // Refresh shared counters, receipt progress and active submissions while on the activity page.
@@ -250,6 +264,7 @@ function App() {
   const webdavAction = async (
     action: 'push' | 'pull',
     revision: string,
+    connection_revision: string,
     force = false,
     confirm_history?: string,
   ) => {
@@ -258,7 +273,7 @@ function App() {
       // 一次上传可能包含两次 HEAD（各自可回退 GET）和一次 PUT。
       timeoutMs: 85_000,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, revision, force, confirm_history }),
+      body: JSON.stringify({ action, revision, connection_revision, force, confirm_history }),
     });
     return applyConfigResponse(r);
   };
@@ -285,7 +300,10 @@ function App() {
               key={key}
               className={`nav ${key === (page === 'studio' ? 'config' : page) ? 'active' : ''}`}
               aria-current={key === (page === 'studio' ? 'config' : page) ? 'page' : undefined}
-              onClick={() => setPage(key)}
+              onClick={() => {
+                if (key === 'library') setTestProfile(undefined);
+                setPage(key);
+              }}
             >
               <Icon size={18} />
               {label}
@@ -341,8 +359,8 @@ function App() {
             {error}
           </p>
         )}
-        {data && (configSeen || page === 'config' || page === 'studio') && (
-          <div hidden={page !== 'config' && page !== 'studio'}>
+        {data && (configSeen || page === 'config' || page === 'studio' || page === 'settings') && (
+          <div hidden={page !== 'config' && page !== 'studio' && page !== 'settings'}>
             <Suspense fallback={<p className="loading">{tr('正在载入配置界面…')}</p>}>
               <Configure
                 data={data}
@@ -350,7 +368,11 @@ function App() {
                 restore={restore}
                 webdav={webdavAction}
                 testing={page === 'studio'}
-                onTest={(active) => setPage(active ? 'studio' : 'config')}
+                system={page === 'settings'}
+                onTest={(active, name) => {
+                  if (active) setTestProfile(name);
+                  setPage(active ? 'studio' : 'config');
+                }}
               />
             </Suspense>
           </div>
@@ -365,6 +387,7 @@ function App() {
                 <Suspense fallback={<p className="loading">{tr('正在载入测试界面…')}</p>}>
                   <InterfaceTest
                     tracking={submission}
+                    onlyProfile={testProfile}
                     action={testAction}
                     setAction={setTestAction}
                     data={data}
@@ -382,7 +405,7 @@ function App() {
         {data ? (
           page === 'overview' ? (
             <Overview data={data} onConfig={() => setPage('config')} />
-          ) : page === 'config' || page === 'studio' ? null : page === 'activity' ? (
+          ) : page === 'config' || page === 'studio' || page === 'settings' ? null : page === 'activity' ? (
             <Activity
               key={refresh}
               data={data}
@@ -404,13 +427,20 @@ function App() {
                   bytes: item.bytes,
                   output: data.config?.output ?? 'art_source/images',
                 };
-                setReferences((current) =>
-                  current.some((r) => 'output' in r && r.name === item.name)
-                    ? current.map((r) => ('output' in r && r.name === item.name ? reference : r))
-                    : [...current, reference],
+                setReferences(
+                  references.some((r) => 'output' in r && r.name === item.name)
+                    ? references.map((r) => ('output' in r && r.name === item.name ? reference : r))
+                    : [...references, reference],
                 );
-                if (!['edit', 'image_video', 'image_to_image'].includes(testAction))
-                  setTestAction('image_to_image');
+                const targets = ['image_to_image', 'edit', 'image_video'];
+                if (!targets.includes(testAction)) {
+                  const match =
+                    testProfile &&
+                    targets.find((a) =>
+                      data.models.some((m) => m.profile === testProfile && m.capability === a),
+                    );
+                  setTestAction(match || 'image_to_image');
+                }
                 setPage('studio');
               }}
             />

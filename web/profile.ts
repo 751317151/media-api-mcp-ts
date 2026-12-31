@@ -233,7 +233,7 @@ function cleanProfile(d: Draft, original?: Profile) {
     const allowed = new Set([op.model ?? p.model, ...(op.models ?? [])]);
     if (op.model_settings?.some((s) => !allowed.has(s.model)))
       throw Error(
-        tr('{}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。', labels[a]),
+        tr('{}仍有已移除模型的独立配置。请恢复模型，或在接口 JSON 中同步修改 model_settings。', labels[a]),
       );
     op.path = op.path.trim();
     if (!route(op.path) || op.path.length > 512)
@@ -253,7 +253,7 @@ function cleanProfile(d: Draft, original?: Profile) {
         );
     }
     if (acceptsImages(a) && op.transport !== 'multipart' && !op.body && !op.image_encoding)
-      throw Error(tr('{}需要指定参考图格式，或在高级 JSON 中添加图片模板。', labels[a]));
+      throw Error(tr('{}需要指定参考图格式，或在接口 JSON 中添加图片模板。', labels[a]));
   }
   return p;
 }
@@ -277,4 +277,22 @@ export function saveDraft(cfg: Document | null, d: Draft): Document {
     d.original,
     name,
   );
+}
+
+// 单接口 JSON 仅替换选中的接口，保留同级配置并清理已移除能力的默认路由。
+export function replaceProfile(cfg: Document, name: string, text: string): Document {
+  let profile: Profile;
+  try {
+    profile = JSON.parse(text);
+  } catch {
+    throw Error(tr('JSON 格式有误。请检查引号、括号和逗号。'));
+  }
+  if (
+    !Object.hasOwn(cfg.profiles, name) ||
+    !profile ||
+    typeof profile.base_url !== 'string' ||
+    !validBase(profile.base_url)
+  )
+    throw Error(tr('请填写当前接口的 JSON 对象，包含有效的 base_url。'));
+  return reconcile(cfg, { ...cfg, profiles: { ...cfg.profiles, [name]: profile } });
 }

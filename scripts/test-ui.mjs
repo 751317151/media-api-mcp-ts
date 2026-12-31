@@ -112,8 +112,8 @@ try {
     provider.listen(0, '127.0.0.1', resolve);
   });
   await dav.listen();
-  process.env.MEDIA_API_WEBDAV_URL = `http://127.0.0.1:${dav.server.address().port}`;
-  process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';
+  for (const key of ['URL', 'USER', 'PASSWORD', 'PATH']) delete process.env[`MEDIA_API_WEBDAV_${key}`];
+
   mock = await consoleServer(root, 0, config, assets);
   browser = await chromium.launch({ headless: true, executablePath });
   // 前半段按中文文案定位控件，避免 CI 浏览器的系统语言影响断言。
@@ -144,13 +144,17 @@ try {
       await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
     }
   };
+  let davReads = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/webdav')) davReads++;
+  });
   await page.goto(mock.url);
   await page.getByText('还没有接口配置。', { exact: false }).waitFor();
   assert.equal(page.url(), `${origin}/`);
   await page.goto('about:blank');
   await page.goto(`${mock.url}/studio`);
   await page.getByRole('heading', { name: '接口配置', exact: true }).waitFor();
-  assert.equal(await page.getByRole('navigation').getByRole('button').count(), 4);
+  assert.equal(await page.getByRole('navigation').getByRole('button').count(), 5);
   assert.equal(await button('测试接口').getAttribute('aria-pressed'), 'true');
   assert.equal(page.url(), `${origin}/`);
   assert.ok(await button('检查并测试').isDisabled());
@@ -159,11 +163,85 @@ try {
   await button('能力总览').click();
   await button('编辑接口配置').click();
   await page.getByRole('heading', { name: '添加接口' }).waitFor();
+  const system = async (section) => {
+    await button('系统设置').click();
+    await page.getByRole('heading', { name: '系统设置', level: 1 }).waitFor();
+    await button(section).click();
+  };
+  await system('通用设置');
+  await button('去配置接口').click();
+  await page.getByRole('heading', { name: '添加接口' }).waitFor();
+  assert.equal(davReads, 0);
+  await system('WebDAV 同步');
+  const davUrl = `http://127.0.0.1:${dav.server.address().port}`;
+  const davTarget = `${davUrl}/ui-config.json`;
+  const davUrlInput = page.getByLabel('WebDAV 地址', { exact: true });
+  const davPath = page.getByLabel('远端文件路径', { exact: true });
+  const davUser = page.getByLabel('WebDAV 用户名', { exact: true });
+  const davPassword = page.getByLabel('WebDAV 密码', { exact: true });
+  await davUrlInput.waitFor();
+  assert.equal(await davPath.inputValue(), 'media-api-mcp-ts-config.json');
+  assert.equal(await davPassword.getAttribute('type'), 'password');
+  await davUrlInput.fill(davUrl);
+  await davUser.fill('demo');
+  await davPassword.fill('test-only');
+  await davPath.fill('../bad');
+  await button('通用设置').click();
+  await button('WebDAV 同步').click();
+  assert.equal(await davPassword.inputValue(), 'test-only');
+  assert.ok(
+    await page.evaluate(
+      () => ![localStorage, sessionStorage].some((store) => JSON.stringify(store).includes('test-only')),
+    ),
+  );
+  await button('测试连接').click();
+  await page.getByRole('alert').filter({ hasText: '路径无效' }).waitFor();
+  await davUser.fill('');
+  await davPassword.fill('');
+  await davPath.fill('ui-config.json');
+  await button('测试连接').click();
+  await page.getByRole('status').filter({ hasText: '未找到远端文件' }).waitFor();
+  assert.ok(!existsSync(config));
+  assert.ok(!existsSync(`${config}.webdav-settings.json`));
+  await button('保存 WebDAV 设置').click();
+  await page.getByText(davTarget, { exact: true }).waitFor();
+  assert.ok(!existsSync(config));
+  await page.setViewportSize({ width: 320, height: 720 });
+  await capture('webdav-mobile');
+  assert.equal(await button('上传到 WebDAV').isDisabled(), true);
+  await button('清除连接').click();
+  await answerConfirm('清除连接', false);
+  assert.equal(await davUrlInput.inputValue(), davUrl);
+  await button('清除连接').click();
+  await answerConfirm('清除连接');
+  await page.getByText('已清除本机 WebDAV 连接。', { exact: true }).waitFor();
+  assert.equal(await davUrlInput.inputValue(), '');
+  await davUrlInput.fill(davUrl);
+  await davPath.fill('ui-config.json');
+  await button('保存 WebDAV 设置').click();
+  await page.getByText(davTarget, { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1366, height: 940 });
+  await page.reload();
+  await system('WebDAV 同步');
+  await page.getByText(davTarget, { exact: true }).waitFor();
+  assert.equal(await davPath.inputValue(), 'ui-config.json');
+  assert.equal(await davPassword.inputValue(), '');
+  await davPath.fill('next.json');
+  assert.ok(await button('从 WebDAV 拉取').isDisabled());
+  await button('刷新 WebDAV 状态').click();
+  await answerConfirm('放弃修改', false);
+  assert.equal(await davPath.inputValue(), 'next.json');
+  await button('还原连接').click();
+  assert.equal(await davPath.inputValue(), 'ui-config.json');
+  await button('接口配置').click();
+  assert.equal(await button('上传到 WebDAV').count(), 0);
+  assert.equal(await button('默认路由').count(), 0);
+
   const field = (name) => page.getByLabel(name, { exact: true });
   const template = field('接口模板');
   const ability = (name) =>
     page.getByRole('group', { name: '媒体能力' }).getByRole('button', { name, exact: true });
-  assert.equal(await page.getByRole('textbox', { name: '接口配置 JSON' }).count(), 0);
+  assert.equal(await page.getByRole('textbox', { name: '完整配置 JSON' }).count(), 0);
   await capture('new-provider');
   await template.selectOption('mengma');
   assert.equal(await field('API 基础地址').inputValue(), 'https://mengmaai.pro/v1');
@@ -265,15 +343,66 @@ try {
   assert.equal(both.profiles.runway.videos.generate.idempotency_header, 'Idempotency-Key');
   await capture('saved-provider');
   await button('编辑 my_api').click();
+  await button('测试此接口').click();
+  await field('测试能力').waitFor();
+  assert.equal(await field('测试能力').locator('option[value="video"]').count(), 0);
+  assert.equal(JSON.parse(await field('接口与模型').inputValue())[0], 'my_api');
+  await field('提示词').fill('scoped test draft');
+  await button('表单配置').click();
+  await button('编辑 runway').click();
+  await button('测试此接口').click();
+  assert.equal(JSON.parse(await field('接口与模型').inputValue())[0], 'runway');
+  assert.equal(await field('提示词').inputValue(), '');
+  await button('表单配置').click();
+  await button('编辑 my_api').click();
+  await button('测试此接口').click();
+  assert.equal(await field('提示词').inputValue(), 'scoped test draft');
+  await button('表单配置').click();
+  await button('接口 JSON').click();
+  const currentProfile = field('当前接口 JSON');
+  assert.deepEqual(JSON.parse(await currentProfile.inputValue()), both.profiles.my_api);
+  await currentProfile.fill('{');
+  await button('保存接口').click();
+  await page.getByRole('alert').filter({ hasText: 'JSON 格式有误' }).waitFor();
+  await currentProfile.fill(
+    JSON.stringify({ ...both.profiles.my_api, base_url: 'https://changed.example/v1' }),
+  );
+  await button('保存接口').click();
+  await answerConfirm('确认更改', false);
+  assert.deepEqual(await readConfig(), both);
+  both.profiles.my_api.timeout = 125;
+  await currentProfile.fill(JSON.stringify(both.profiles.my_api));
+  await button('保存接口').click();
+  await page.getByRole('status').filter({ hasText: '已保存 my_api' }).waitFor();
+  assert.deepEqual(await readConfig(), both);
+  await button('编辑 my_api').click();
   await field('默认模型 ID').fill('pending');
+  await system('通用设置');
+  await field('视频目录').fill('generated/video');
+  await field('音频目录').fill('generated/audio');
+  await button('默认路由').click();
+  await field('全局默认接口').selectOption('runway');
+  await button('保存路由').click();
+  await page.getByRole('status').filter({ hasText: '默认路由已保存' }).waitFor();
+  both.default = 'runway';
+  assert.deepEqual(await readConfig(), both);
+  await button('通用设置').click();
+  assert.equal(await field('音频目录').inputValue(), 'generated/audio');
+  await button('保存设置').click();
+  await page.getByRole('status').filter({ hasText: '系统设置已保存' }).waitFor();
+  both.outputs = { video: 'generated/video', audio: 'generated/audio' };
+  assert.deepEqual(await readConfig(), both);
+  await button('接口配置').click();
+  assert.equal(await field('默认模型 ID').inputValue(), 'pending');
+  assert.equal(await button('保存接口').isEnabled(), true);
   await button('测试接口').click();
   await button('表单配置').click();
   assert.equal(await field('默认模型 ID').inputValue(), 'pending');
   await button('能力总览').click();
   await button('接口配置').click();
   assert.equal(await field('默认模型 ID').inputValue(), 'pending');
-  await button('高级 JSON').click();
-  await answerConfirm('放弃草稿并切换', false);
+  await button('接口 JSON').click();
+  await answerConfirm('放弃修改', false);
   assert.equal(await field('默认模型 ID').inputValue(), 'pending');
   const externalForm = { ...both, history_days: 16 };
   await writeFile(config, JSON.stringify(externalForm));
@@ -304,8 +433,8 @@ try {
   await answerConfirm('删除接口');
   await page.getByText('已删除 my_api', { exact: false }).waitFor();
   assert.ok(!existsSync(config));
-  await button('高级 JSON').click();
-  const editor = page.getByRole('textbox', { name: '接口配置 JSON' });
+  await system('高级 JSON');
+  const editor = page.locator('#config-json');
   const chooser = page.getByRole('combobox', { name: '服务商预设' });
   await chooser.selectOption('runway');
   await button('添加到草稿').click();
@@ -349,10 +478,11 @@ try {
     assert.equal(await page.locator('tbody tr').count(), count);
     await tab.click();
   }
-  await button('接口配置').click();
-  await button('高级 JSON').click();
+  await system('高级 JSON');
+
   const draft = { ...example, history_days: 8 };
   await editor.fill(JSON.stringify(draft));
+  await button('接口配置').click();
   await button('测试接口').click();
   // 测试界面按需加载，先等待能力选择框出现再统计选项。
   await field('测试能力').waitFor();
@@ -363,11 +493,11 @@ try {
     assert.equal(await field('朗读文本').count(), a === 'speech' ? 1 : 0);
     if (a === 'image_video') await capture('test-video');
   }
-  await button('高级 JSON').click();
+  await system('高级 JSON');
   assert.deepEqual(JSON.parse(await editor.inputValue()), draft);
   await button('任务与用量').click();
   await page.getByText('暂无待恢复任务。').waitFor();
-  await button('接口配置').click();
+  await system('高级 JSON');
   assert.deepEqual(JSON.parse(await editor.inputValue()), draft);
   const external = { ...example, history_days: 45 };
   await writeFile(config, JSON.stringify(external));
@@ -397,6 +527,7 @@ try {
         return false;
       }
     }, JSON.stringify(expected));
+  await button('备份与恢复').click();
   await button('恢复上一份备份').click();
   await confirmBox().waitFor();
   assert.match(await confirmBox().innerText(), /从 8 天改为 45 天/);
@@ -414,7 +545,7 @@ try {
   await page.getByText('已从备份恢复配置。', { exact: true }).waitFor();
   assert.deepEqual(await readConfig(), external);
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), draft);
-  await button('表单配置').click();
+
   await button('恢复上一份备份').click();
   await confirmBox().waitFor();
   assert.match(await confirmBox().innerText(), /所有项目中超过 8 天/);
@@ -428,11 +559,13 @@ try {
   assert.deepEqual(await readConfig(), draft);
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), external);
   // WebDAV 同步：上传、远端冲突确认强制上传、拉取覆盖本地并保留 .bak。
-  const davTarget = `http://127.0.0.1:${dav.server.address().port}/ui-config.json`;
+  await button('WebDAV 同步').click();
   await page.getByText(davTarget, { exact: true }).waitFor();
   await page.getByText('远端还没有配置文件。', { exact: false }).waitFor();
   const unsavedJson = JSON.stringify({ ...draft, history_days: 19 });
+  await button('高级 JSON').click();
   await editor.fill(JSON.stringify({ ...draft, history_days: 18 }));
+  await button('WebDAV 同步').click();
   const pendingDav = Promise.withResolvers();
   const finishDav = Promise.withResolvers();
   davState.beforePut = async () => {
@@ -443,7 +576,9 @@ try {
     await button('上传到 WebDAV').click();
     await answerConfirm('上传');
     await waitForMock(pendingDav, 'WebDAV upload');
+    await button('高级 JSON').click();
     await editor.fill(unsavedJson);
+    await button('WebDAV 同步').click();
   } finally {
     finishDav.resolve();
     delete davState.beforePut;
@@ -502,6 +637,7 @@ try {
     ['接口配置', 'config'],
     ['任务与用量', 'history'],
     ['项目素材', 'files'],
+    ['系统设置', 'system'],
   ]) {
     await button(label).click();
     await page.getByRole('heading', { level: 1 }).waitFor();
@@ -639,6 +775,7 @@ try {
     max_input_images: 3,
     params: { strength: { type: 'number', min: 0, max: 1, default: 0.45 } },
   });
+  await button('系统设置').click();
   await button('默认路由').click();
   await field('文生图').selectOption('form_bridge');
   await field('图生图').selectOption('form_bridge');
@@ -1270,9 +1407,8 @@ try {
   await page.setViewportSize({ width: 375, height: 812 });
   await capture('budget-mobile');
   await page.setViewportSize({ width: 1290, height: 900 });
-  await button('接口配置').click();
-  await button('表单配置').click();
-  await button('系统设置').click();
+
+  await system('通用设置');
   assert.equal(await field('每日上限（美元）').inputValue(), '2');
   assert.equal(await field('提交历史保留天数').inputValue(), '31');
   await field('提交历史保留天数').fill('0');
@@ -1296,13 +1432,18 @@ try {
   overrides.history_days = 7;
   overrides.budget.per_request_usd = 0.075;
   overrides.budget.max_count = 2;
+  await button('接口配置').click();
   await button('编辑 form_bridge').click();
   await button('复制接口').click();
   assert.equal(await field('接口名称').inputValue(), 'form_bridge_2');
   assert.equal(await field('API Key').inputValue(), '');
   assert.deepEqual(await readConfig(), overrides);
-  await button('高级 JSON').click();
-  await answerConfirm('放弃草稿并切换');
+  await system('高级 JSON');
+  await button('接口配置').click();
+  assert.equal(await field('接口名称').inputValue(), 'form_bridge_2');
+  await button('编辑 form_bridge').click();
+  await answerConfirm('放弃修改');
+  await system('高级 JSON');
   const missing = {
     version: 2,
     default: 'mengma',
@@ -1314,11 +1455,11 @@ try {
       },
     },
   };
-  await field('接口配置 JSON').fill(JSON.stringify(missing));
+  await field('完整配置 JSON').fill(JSON.stringify(missing));
   await field('服务商预设').selectOption('mengma');
   await button('预览预设更新').click();
   await answerConfirm('填入草稿');
-  const updatedDraft = JSON.parse(await field('接口配置 JSON').inputValue());
+  const updatedDraft = JSON.parse(await field('完整配置 JSON').inputValue());
   assert.equal(updatedDraft.profiles.mengma.images.from_image.transport, 'multipart');
   assert.equal(updatedDraft.profiles.mengma.images.generate.path, 'custom');
   assert.deepEqual(updatedDraft.profiles.mengma.auth, { type: 'none' });
@@ -1331,6 +1472,7 @@ try {
     await uploadDone.promise;
   };
   try {
+    await button('WebDAV 同步').click();
     await button('上传到 WebDAV').click();
     await answerConfirm('上传');
     await waitForMock(uploadStarted, 'background WebDAV upload');
@@ -1350,11 +1492,12 @@ try {
   await writeFile(config, JSON.stringify(externalBudget));
   await page.locator('.summary-strip strong').filter({ hasText: '/ $9.50' }).waitFor({ timeout: 12000 });
   assert.equal(await field('筛选任务').inputValue(), 'download');
-  await button('接口配置').click();
+  await system('高级 JSON');
   await page.getByText('磁盘配置已变化，草稿已保留。', { exact: false }).waitFor();
-  assert.deepEqual(JSON.parse(await field('接口配置 JSON').inputValue()), updatedDraft);
+  assert.deepEqual(JSON.parse(await field('完整配置 JSON').inputValue()), updatedDraft);
   assert.ok(await button('校验并保存').isDisabled());
   assert.equal(calls.length, before);
+  await button('接口配置').click();
   // 界面语言切换：英文文案生效、写入本地存储并在刷新后保持，且可切回中文。
   await button('切换界面语言').click();
   await page.getByRole('heading', { name: 'Profile configuration', exact: true }).waitFor();
@@ -1367,6 +1510,13 @@ try {
     await page.getByRole('navigation').getByRole('button').first().innerText(),
     'Capability overview',
   );
+  await button('System settings').click();
+  await button('WebDAV sync').click();
+  await page.getByLabel('WebDAV URL', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await capture('webdav-mobile-en');
+  await page.setViewportSize({ width: 1290, height: 900 });
+  await button('Capability overview').click();
   await page.getByRole('button', { name: 'Switch interface language' }).click();
   await page.getByRole('heading', { name: '媒体能力总览', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('media-console-locale')), 'zh');
@@ -1383,6 +1533,24 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await page.getByRole('button', { name: '切换主题' }).click();
   assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'system');
+  // 环境变量配置只读，进入普通设置页不请求远端。
+  process.env.MEDIA_API_WEBDAV_URL = davUrl;
+  process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';
+  process.env.MEDIA_API_WEBDAV_USER = 'private-dav-name';
+  process.env.MEDIA_API_WEBDAV_PASSWORD = 'private-dav-value';
+  await page.goto('about:blank');
+  const davReadsBefore = davReads;
+  await page.goto(`${mock.url}/settings`);
+  await page.getByRole('heading', { level: 1, name: '系统设置' }).waitFor();
+  assert.equal(page.url(), `${origin}/`);
+  assert.equal(davReads, davReadsBefore);
+  await button('WebDAV 同步').click();
+  await page.getByText('环境变量 · 只读').waitFor();
+  assert.ok(await davUrlInput.isDisabled());
+  assert.equal(await davPassword.count(), 0);
+  assert.equal(await button('保存 WebDAV 设置').count(), 0);
+  assert.equal(await button('清除连接').count(), 0);
+  assert.doesNotMatch(await page.content(), /private-dav-(name|value)/);
   assert.deepEqual(errors, []);
   console.log(
     'PASS | image-to-image via MCP and UI | reordering and reuse | confirmation | no retry after 524 | single upload across reloads | model selection | routing + polling | local mock | configuration and conflicts | WebDAV sync | backup restore | library paging and batch tags | desktop + mobile',

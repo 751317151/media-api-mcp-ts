@@ -1,6 +1,16 @@
+import { useState } from 'react';
 import type { Action } from '../src/core/capabilities.js';
 import type { Op } from './profile.js';
 import type { Model } from './ui.js';
+
+// 全部接口和每个单独接口分别保留会话内的测试草稿。异步结果写回发起请求的接口。
+export function useTestState<T>(profile: string | undefined, initial: T) {
+  const [values, setValues] = useState(() => new Map<string | undefined, T>());
+  function setValue(value: T) {
+    setValues((current) => new Map(current).set(profile, value));
+  }
+  return [values.get(profile) ?? initial, setValue] as const;
+}
 
 export type Reference = { name: string; bytes: number; id: string } & (
   | { file: File }

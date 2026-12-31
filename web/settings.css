@@ -1,0 +1,164 @@
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 0 0 12px;
+  margin: 0 0 20px;
+  border: 0;
+  border-bottom: 1px solid var(--stroke);
+}
+.settings-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--quiet);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+}
+.settings-tabs button:hover {
+  background: var(--hover);
+}
+.settings-tabs button[aria-pressed="true"] {
+  color: var(--accent-ink);
+  border-color: var(--chip-border);
+  background: var(--accent-soft);
+}
+.settings-tabs i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot-warn);
+}
+.settings-form {
+  min-width: 0;
+  padding: 0 0 16px;
+}
+.settings-form :where(.form-grid) .field-help {
+  margin: 0;
+}
+.settings-form :where(.form-grid) h3,
+.backup-panel h3 {
+  margin: 8px 0 0;
+  padding-top: 19px;
+  border-top: 1px solid var(--stroke);
+  font-size: 15px;
+}
+.settings-form input:focus-visible,
+.settings-form select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.settings-form .settings-actions {
+  flex-wrap: wrap;
+  padding-top: 18px;
+  border-top: 1px solid var(--stroke);
+}
+.settings-actions small {
+  color: var(--quiet);
+}
+.settings-form > .notice {
+  margin: 10px clamp(16px, 2vw, 28px) 0;
+}
+.backup-panel {
+  padding: clamp(16px, 2vw, 28px);
+}
+.backup-panel h3 {
+  margin-top: 18px;
+}
+.webdav-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(260px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.webdav-panel .settings-actions {
+  margin-top: 22px;
+}
+.webdav-info {
+  min-width: 0;
+  padding: clamp(16px, 2vw, 28px);
+}
+.webdav-info .config-path {
+  background: var(--field-bg);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  padding: 12px;
+}
+.webdav-info .eyebrow {
+  margin-bottom: 5px;
+}
+.webdav-info .field-help,
+.backup-panel .field-help,
+.profile-json .field-help,
+.editor-panel > .field-help {
+  margin-block: 12px;
+}
+.webdav-info .secondary {
+  width: 100%;
+  white-space: normal;
+}
+.sync-actions {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 8px;
+}
+.profile-tools {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--stroke);
+  margin-top: 14px;
+}
+.profile-json h2 {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1040px) {
+  .settings-tabs button {
+    padding-inline: 9px;
+  }
+  .webdav-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 980px) {
+  .profile-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    padding-top: 8px;
+    margin-top: 4px;
+  }
+}
+@media (max-width: 670px) {
+  .settings-tabs {
+    gap: 3px;
+    margin-bottom: 14px;
+  }
+  .settings-tabs button {
+    gap: 5px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .settings-actions button,
+  .profile-tools button {
+    white-space: normal;
+  }
+}
+@media (max-width: 400px) {
+  .profile-tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-actions button {
+    flex: 1 0 100%;
+  }
+  .settings-tabs button {
+    flex: 1 0 30%;
+  }
+  .settings-tabs svg {
+    display: none;
+  }
+}

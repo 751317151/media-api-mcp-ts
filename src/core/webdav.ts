@@ -5,12 +5,13 @@ import { fail, requireThat } from './errors.js';
 import { localize } from './locale.js';
 import { discard } from './workspace.js';
 
-// WebDAV 远端配置存储：只使用环境变量中的地址与凭据，不把密码写入配置文件或返回给浏览器。
+// 凭据仅用于本次远端请求，不属于同步的媒体配置。
 export type WebDavSettings = {
   url: string;
   path: string;
   user?: string;
   password?: string;
+  connection?: string;
 };
 
 export type WebDavRemote = {
@@ -21,13 +22,14 @@ export type WebDavRemote = {
 };
 
 export type WebDavSync = {
+  connection?: string;
   etag?: string | null;
   revision?: string;
   url?: string;
   path?: string;
 };
 
-const defaultPath = 'media-api-mcp-ts-config.json';
+export const defaultPath = 'media-api-mcp-ts-config.json';
 const timeoutMs = 15_000;
 
 function validUrl(raw: string) {
@@ -62,11 +64,15 @@ function validPath(raw: string | undefined) {
   return path;
 }
 
+export function webdavLocation(raw: string, path?: string) {
+  const url = validUrl(raw.trim());
+  return { url: url.origin + url.pathname.replace(/\/+$/g, ''), path: validPath(path) };
+}
+
 // 读取 WebDAV 环境变量；未配置地址时返回 undefined，其余配置错误直接抛出中文提示。
 export function webdavSettings(env: NodeJS.ProcessEnv = process.env): WebDavSettings | undefined {
   const raw = env.MEDIA_API_WEBDAV_URL?.trim();
   if (!raw) return undefined;
-  const url = validUrl(raw);
   const user = env.MEDIA_API_WEBDAV_USER;
   const password = env.MEDIA_API_WEBDAV_PASSWORD;
   requireThat(
@@ -74,8 +80,7 @@ export function webdavSettings(env: NodeJS.ProcessEnv = process.env): WebDavSett
     '请同时设置 MEDIA_API_WEBDAV_USER 和 MEDIA_API_WEBDAV_PASSWORD。',
   );
   return {
-    url: `${url.origin}${url.pathname.replace(/\/+$/g, '')}`,
-    path: validPath(env.MEDIA_API_WEBDAV_PATH),
+    ...webdavLocation(raw, env.MEDIA_API_WEBDAV_PATH),
     ...(user !== undefined ? { user, password } : {}),
   };
 }
@@ -194,6 +199,7 @@ export async function readWebDavSync(configPath: string): Promise<WebDavSync | u
     const raw = JSON.parse(await readFile(syncPath(configPath), 'utf8'));
     if (!raw || typeof raw !== 'object') return undefined;
     return {
+      connection: typeof raw.connection === 'string' ? raw.connection : undefined,
       etag: typeof raw.etag === 'string' ? raw.etag : null,
       revision:
         typeof raw.revision === 'string' && /^[a-f0-9]{64}$/.test(raw.revision) ? raw.revision : undefined,

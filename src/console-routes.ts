@@ -22,11 +22,13 @@ import {
   webdavPull,
   webdavPush,
   webdavStatus,
+  withConfigLock,
 } from './console-state.js';
 import { loadConfig, type Medium, parseConfig, resolveModel } from './core/config.js';
 import { Problem, requireThat, safeError } from './core/errors.js';
 import { MAX_TAG_BATCH } from './core/limits.js';
 import { localeFrom, localize, runWithLocale, translate } from './core/locale.js';
+import { testWebdav, updateWebdav, webdavForm } from './core/webdav-settings.js';
 import type { Gateway } from './gateway.js';
 import { mediaName } from './media/catalog.js';
 import { effectiveDuration } from './providers/adapter.js';
@@ -266,7 +268,25 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           if (!res.destroyed) respond(200, result);
           return;
         }
-        if (route === '/api/webdav' && req.method === 'GET') return respond(200, await webdavStatus(path));
+        if (route === '/api/webdav/settings' && req.method === 'GET')
+          return respond(200, await webdavForm(path));
+        if (route === '/api/webdav/settings' && (req.method === 'PUT' || req.method === 'DELETE')) {
+          if (saving) throw new Conflict();
+          saving = true;
+          try {
+            const input = await consoleInput(req, 32 * 1024);
+            const form = await withConfigLock(path, () =>
+              updateWebdav(path, input, req.method === 'DELETE'),
+            );
+            return respond(200, form);
+          } finally {
+            saving = false;
+          }
+        }
+        if (route === '/api/webdav/test' && req.method === 'POST')
+          return respond(200, await testWebdav(path, await consoleInput(req, 32 * 1024)));
+        if (route === '/api/webdav' && req.method === 'GET')
+          return respond(200, await webdavStatus(path, params.get('connection_revision') ?? undefined));
         if (route === '/api/webdav' && req.method === 'POST') {
           if (saving) throw new Conflict();
           saving = true;
@@ -276,15 +296,26 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
                 action: z.enum(['push', 'pull']),
                 revision: z.string(),
                 force: z.boolean().optional(),
+                connection_revision: z.string().length(64).optional(),
                 confirm_history: z.string().length(64).optional(),
               })
               .safeParse(await consoleInput(req, 2048));
             requireThat(parsed.success, 'WebDAV 请求格式无效。');
             if (parsed.data.action === 'push') {
-              const webdav = await webdavPush(path, parsed.data.revision, !!parsed.data.force);
+              const webdav = await webdavPush(
+                path,
+                parsed.data.revision,
+                !!parsed.data.force,
+                parsed.data.connection_revision,
+              );
               return respond(200, { ...(await state(root, path, {})), webdav });
             }
-            const webdav = await webdavPull(path, parsed.data.revision, parsed.data.confirm_history);
+            const webdav = await webdavPull(
+              path,
+              parsed.data.revision,
+              parsed.data.confirm_history,
+              parsed.data.connection_revision,
+            );
             return respond(200, { ...(await state(root, path, {})), webdav });
           } finally {
             saving = false;
@@ -383,7 +414,9 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
           respond(500, { error: error.message, code: error.code });
         else if (
           error instanceof Problem &&
-          (error.code === 'webdav_conflict' || error.code === 'history_confirmation_expired')
+          (error.code === 'webdav_conflict' ||
+            error.code === 'webdav_settings_changed' ||
+            error.code === 'history_confirmation_expired')
         )
           respond(409, { error: error.message, code: error.code });
         else respond(400, { error: safeError(error) });

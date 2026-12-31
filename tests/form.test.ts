@@ -11,6 +11,7 @@ import {
   getOperation,
   normalizedBase,
   removeProfile,
+  replaceProfile,
   routePreview,
   saveDraft,
   templates,
@@ -22,6 +23,42 @@ const readExample = async (name: string): Promise<ConfigInput> =>
   JSON.parse(await readFile(`examples/${name}.json`, 'utf8'));
 
 describe('visual API profile editor', () => {
+  it('replaces only the selected profile JSON and retains compatible defaults and shared settings', () => {
+    const one = {
+      base_url: 'https://one.example/v1',
+      model: 'a',
+      images: { generate: { path: 'create' }, edit: { path: 'edit' } },
+    };
+    const two = {
+      base_url: 'https://two.example/v1',
+      model: 'b',
+      images: { generate: { path: 'create' } },
+    };
+    const cfg: ConfigInput = {
+      version: 2,
+      default: 'two',
+      defaults: { image: 'two', edit: 'one' },
+      profiles: { one, two },
+      history_days: 15,
+      budget: { max_count: 2 },
+    };
+    const copy = structuredClone(cfg);
+    const change = { ...one, model: 'new', images: { generate: { path: 'new' } } };
+    const result = replaceProfile(cfg, 'one', JSON.stringify(change));
+    expect(result).toEqual({ ...copy, profiles: { one: change, two }, defaults: { image: 'two' } });
+    expect(cfg).toEqual(copy);
+    expect(() => replaceProfile(cfg, 'one', '{')).toThrow(/JSON/);
+    for (const bad of [
+      'null',
+      '{}',
+      '[]',
+      '{"base_url":123}',
+      '{"base_url":"file:///invalid"}',
+      JSON.stringify(cfg),
+    ])
+      expect(() => replaceProfile(cfg, 'one', bad)).toThrow(/base_url/);
+    expect(() => replaceProfile(cfg, 'gone', JSON.stringify(two))).toThrow(/base_url/);
+  });
   it('recognizes complete endpoints without changing unrelated base URLs', () => {
     const d = createDraft(null);
     d.profile.base_url = 'https://proxy.example/v1/images/generations/';

@@ -19,7 +19,14 @@ import type { Quote } from './pricing.js';
 import { getOperation, labels, routePreview } from './profile.js';
 import { Controls, Preview } from './studio-controls.js';
 import { ResultPanel } from './studio-result.js';
-import { type Draft, modelKey, type Reference, type Result, settings } from './studio-shared.js';
+import {
+  type Draft,
+  modelKey,
+  type Reference,
+  type Result,
+  settings,
+  useTestState,
+} from './studio-shared.js';
 import type { useSubmission } from './submission.js';
 import type { State } from './ui.js';
 
@@ -27,6 +34,7 @@ export type { Reference } from './studio-shared.js';
 
 interface Props {
   data: State;
+  onlyProfile?: string;
   action: string;
   setAction: (action: string) => void;
   references: Reference[];
@@ -39,6 +47,7 @@ interface Props {
 
 export function InterfaceTest({
   data,
+  onlyProfile,
   action,
   setAction,
   references: chosen,
@@ -48,13 +57,15 @@ export function InterfaceTest({
   tracking,
   onFinish,
 }: Props) {
-  const [selection, setSelection] = useState('');
-  const available = actions.filter((a) => data.models.some((m) => m.capability === a));
-  const capability: Action = actions.find((a) => a === action) ?? available[0] ?? 'image';
+  const [selection, setSelection] = useTestState(onlyProfile, '');
+  const pool = onlyProfile ? data.models.filter((m) => m.profile === onlyProfile) : data.models;
+  const available = actions.filter((a) => pool.some((m) => m.capability === a));
+  const capability: Action =
+    (onlyProfile ? available : actions).find((a) => a === action) ?? available[0] ?? 'image';
   const kind = medium(capability);
   const needsImages = acceptsImages(capability);
   const references = needsImages ? chosen : [];
-  const models = data.models.filter((m) => m.capability === capability);
+  const models = pool.filter((m) => m.capability === capability);
   const preferred = data.config?.defaults?.[capability] ?? data.config?.default;
   const model =
     models.find((m) => modelKey(m) === selection) ??
@@ -68,11 +79,11 @@ export function InterfaceTest({
       ? imageFolder
       : (data.config?.outputs?.[kind] ?? (kind === 'video' ? 'art_source/videos' : 'art_source/audio'));
   const total = references.reduce((acc, f) => acc + f.bytes, 0);
-  const [prompt, setPrompt] = useState('');
-  const [error, setError] = useState('');
+  const [prompt, setPrompt] = useTestState(onlyProfile, '');
+  const [error, setError] = useTestState(onlyProfile, '');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Result>();
-  const [resultFolder, setResultFolder] = useState(output);
+  const [result, setResult] = useTestState<Result | undefined>(onlyProfile, undefined);
+  const [resultFolder, setResultFolder] = useTestState(onlyProfile, output);
   const [dragging, setDragging] = useState(false);
   const [previews, setPreviews] = useState<Record<string, boolean>>({});
   const updatePreview = useCallback((id: string, ready?: boolean) => {
@@ -256,6 +267,11 @@ export function InterfaceTest({
     <div className="studio-layout">
       <form className="panel studio-form" onSubmit={review} onChangeCapture={() => setError('')}>
         <fieldset disabled={busy} className="studio-inputs">
+          {onlyProfile && (
+            <p className="field-help wide">
+              {tr('仅测试已保存的接口 {}。点击上方“测试接口”可查看全部接口。', onlyProfile)}
+            </p>
+          )}
           <label className="field">
             <span>{tr('测试能力')}</span>
             <select

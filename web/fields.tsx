@@ -342,7 +342,7 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
         {countField}
         <p className="wide field-help">
           {single ? tr('限 1 张参考图。') : ''}
-          {tr('参考图按自定义 JSON 模板发送。可在高级 JSON 中调整图片字段。')}
+          {tr('参考图按自定义 JSON 模板发送。可在接口 JSON 中调整图片字段。')}
         </p>
       </div>
     );
@@ -531,7 +531,7 @@ function OperationFields({
           </p>
           {op.body && a !== 'image_to_image' && (
             <p className="field-help wide">
-              {tr('此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。')}
+              {tr('此接口有自定义请求模板，表单会保留它。可在接口 JSON 中调整字段映射。')}
             </p>
           )}
           <label className="check-line wide">

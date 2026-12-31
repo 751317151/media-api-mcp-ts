@@ -30,7 +30,7 @@ const help = [
   '  init --preset NAMES [--key-store]      Comma-separated presets, first per capability wins',
   `    ${presets.join(', ')}`,
   '  set-key [--profile NAME]                Hidden OS credential prompt',
-  '  webdav status|push|pull               Sync config.json with WebDAV (MEDIA_API_WEBDAV_URL)',
+  '  webdav status|push|pull               Sync config.json via WebDAV (System settings or MEDIA_API_WEBDAV_URL)',
   '    push [--force] | pull [--confirm-history <token>]',
   '  config-path | doctor | self-test | schema [--write FILE]',
   '  client-config [json|codex]              Print registration, no changes to clients',

@@ -40,8 +40,8 @@ export const en: Record<string, string> = {
   '{} 秒': '{}s',
   '{} 项': '{} items',
   '已加载 {} / {} 项': 'Loaded {} of {} items',
-  '{}仍有已移除模型的独立配置。请恢复模型，或在高级 JSON 中同步修改 model_settings。':
-    '{} still has per-model settings for a removed model. Restore the model or update model_settings in the advanced JSON.',
+  '{}仍有已移除模型的独立配置。请恢复模型，或在接口 JSON 中同步修改 model_settings。':
+    '{} still has per-model settings for a removed model. Restore the model or update model_settings in Profile JSON.',
   '{}单次估价（美元）': '{} estimated cost per request (USD)',
   '{}参数': '{} parameters',
   '{}已单独指定模型。可在上方切换填入位置。':
@@ -55,8 +55,8 @@ export const en: Record<string, string> = {
     '{} poll path must contain a {id} placeholder, for example jobs/{id}.',
   '{}的轮询间隔应小于请求超时。': '{} poll interval must be shorter than the request timeout.',
   '{}请求路径': '{} request path',
-  '{}需要指定参考图格式，或在高级 JSON 中添加图片模板。':
-    '{} needs an image encoding, or add an image template in the advanced JSON.',
+  '{}需要指定参考图格式，或在接口 JSON 中添加图片模板。':
+    '{} needs an image encoding, or add an image template in Profile JSON.',
   '{}需要至少一个成功状态。': '{} needs at least one success status.',
   '{}（未配置）': '{} (not configured)',
   '· 其他模型': '· Other models',
@@ -106,7 +106,6 @@ export const en: Record<string, string> = {
   '使用 image=@文件名 或 image[]=@文件名。同一请求请统一字段名，最多四张。':
     'Use image=@filename or image[]=@filename. Keep the field name consistent within a request, up to four images.',
   '使用原计划，仅取回结果时传': 'Use the original plan; pass this to only retrieve results',
-  '使用这份配置的工作区会同步生效。': 'Workspaces using this configuration are updated as well.',
   保存中: 'Saving',
   '保存中…': 'Saving…',
   '保存为 0 会清除该配置下所有项目的提交历史和素材关联。项目文件、回执、预算和请求去重记录保留。':
@@ -135,7 +134,6 @@ export const en: Record<string, string> = {
   凭据就绪: 'Credential ready',
   凭据来源: 'Credential source',
   切换界面语言: 'Switch interface language',
-  '切换编辑方式会放弃未保存的草稿，是否继续？': 'Switching the editor discards unsaved changes. Continue?',
   删除接口: 'Delete profile',
   '删除接口 {}？{} {}': 'Delete profile {}? {} {}',
   到期: 'Expires',
@@ -161,8 +159,8 @@ export const en: Record<string, string> = {
   '参考图 · {}': 'Reference image · {}',
   '参考图合计不能超过 24 MiB。': 'Reference images must total no more than 24 MiB.',
   参考图字段名: 'Reference image field name',
-  '参考图按自定义 JSON 模板发送。可在高级 JSON 中调整图片字段。':
-    'Reference images are sent using a custom JSON template. Adjust the image fields in the advanced JSON.',
+  '参考图按自定义 JSON 模板发送。可在接口 JSON 中调整图片字段。':
+    'Reference images are sent using a custom JSON template. Adjust the image fields in Profile JSON.',
   '参考图无法预览，请移除后重新选择有效的图片。':
     'The reference image cannot be previewed. Remove it and choose a valid image.',
   参考图格式: 'Reference image format',
@@ -277,8 +275,6 @@ export const en: Record<string, string> = {
   恢复码: 'Recovery codes',
   成功状态: 'Success statuses',
   '所选接口已不存在。': 'The selected profile no longer exists.',
-  '手动调整请求模板、参数和默认路由。请勿将密钥写入 JSON。':
-    'Manually adjust request templates, parameters and default routing. Do not put keys in the JSON.',
   执行方式: 'Execution',
   '按 UTC 结算 · 同一配置的所有项目': 'Settled in UTC · All projects using this configuration',
   按媒体能力筛选: 'Filter by media capability',
@@ -296,7 +292,6 @@ export const en: Record<string, string> = {
   接口生成并发上限: 'Max concurrent generations per profile',
   接口表单: 'Profile form',
   接口配置: 'Profile configuration',
-  '接口配置 JSON': 'Profile configuration JSON',
   '接口配置已变化，请刷新后重新选择。': 'The configuration changed. Refresh and select again.',
   '接口配置已变化，请取消并重新确认。': 'The configuration changed. Cancel and confirm again.',
   接口默认值: 'Profile defaults',
@@ -396,8 +391,8 @@ export const en: Record<string, string> = {
   '正在载入测试界面…': 'Loading test interface…',
   '正在载入配置界面…': 'Loading configuration…',
   '此接口名称已存在，请换一个名称。': 'This profile name already exists. Choose another.',
-  '此接口有自定义请求模板，表单会保留它。可在高级 JSON 中调整字段映射。':
-    'This profile has a custom request template, which the form keeps. Adjust field mappings in the advanced JSON.',
+  '此接口有自定义请求模板，表单会保留它。可在接口 JSON 中调整字段映射。':
+    'This profile has a custom request template, which the form keeps. Adjust field mappings in Profile JSON.',
   '此模型最多接收 {} 张参考图，请移除多余图片或选择其他模型。':
     'This model accepts up to {} reference images. Remove extra images or choose another model.',
   '此类别还没有配置模型。': 'No models are configured in this category yet.',
@@ -590,7 +585,6 @@ export const en: Record<string, string> = {
   '配置 {} 已存在，未覆盖。': 'Configuration {} already exists and was not overwritten.',
   '配置已保存。下次工具调用会读取新配置。': 'Configuration saved. The next tool call will use it.',
   配置文件: 'Configuration file',
-  配置文件位置: 'Configuration file location',
   配置方式: 'Configuration mode',
   重新粘贴: 'Paste again',
   '重绘强度 · strength': 'Strength',
@@ -640,8 +634,6 @@ export const en: Record<string, string> = {
   '标签已保存。': 'Tags saved.',
   '按接口（今日 / 本月）': 'By API (today / this month)',
   填入草稿: 'Fill draft',
-  切换编辑方式: 'Switch editing mode',
-  放弃草稿并切换: 'Discard draft and switch',
   '已从备份恢复配置。': 'Configuration restored from backup.',
   恢复上一份备份: 'Restore previous backup',
   恢复备份: 'Restore backup',
@@ -695,8 +687,6 @@ export const en: Record<string, string> = {
   拉取并确认清理: 'Pull and confirm cleanup',
   'WebDAV 同步': 'WebDAV sync',
   '正在读取 WebDAV 状态…': 'Reading WebDAV status…',
-  '未配置 WebDAV。设置环境变量 MEDIA_API_WEBDAV_URL（以及可选的 MEDIA_API_WEBDAV_USER、MEDIA_API_WEBDAV_PASSWORD、MEDIA_API_WEBDAV_PATH）并重启控制台后，可在此上传或拉取配置，也可使用命令行 webdav 子命令。':
-    'WebDAV is not configured. Set MEDIA_API_WEBDAV_URL (and optionally MEDIA_API_WEBDAV_USER, MEDIA_API_WEBDAV_PASSWORD, MEDIA_API_WEBDAV_PATH), restart the console, and you can upload or pull the configuration here or with the webdav CLI command.',
   '已与远端同步。': 'In sync with the remote copy.',
   '远端已有配置，尚未与本机同步。':
     'The remote already has a configuration, not yet synced with this machine.',
@@ -715,4 +705,69 @@ export const en: Record<string, string> = {
   '选择 {}': 'Select {}',
   '加载中…': 'Loading…',
   加载更多: 'Load more',
+  '整份配置包含所有接口和通用设置。请勿将密钥写入 JSON。':
+    'This file contains every API profile and your shared settings. Keep secrets out of the JSON.',
+  '完整配置 JSON': 'Full configuration JSON',
+  通用设置: 'General',
+  备份与恢复: 'Backup and restore',
+  '管理共享设置、默认路由和配置备份。各服务商的地址、模型与凭据请在接口配置中编辑。':
+    'Manage shared settings, default routing and backups. Edit provider URLs, models and credentials in Profile configuration.',
+  '保存配置时会保留上一份备份。恢复只影响媒体配置，不会修改本机 WebDAV 连接。':
+    'Saving keeps one backup. Restoring it leaves the local WebDAV connection unchanged.',
+  上一份备份: 'Previous backup',
+  '暂无可恢复的备份。': 'No backup is available.',
+  '仅测试已保存的接口 {}。点击上方“测试接口”可查看全部接口。':
+    'Testing the saved profile {}. Choose Interface test above to see all profiles.',
+  '请填写当前接口的 JSON 对象，包含有效的 base_url。':
+    'Enter a JSON object for this profile with a valid base_url.',
+  输出目录: 'Output folders',
+  图片目录: 'Image folder',
+  视频目录: 'Video folder',
+  音频目录: 'Audio folder',
+  '填写相对项目根目录的路径。留空使用默认目录，修改后不会移动已有文件。':
+    'Use paths relative to the project root. Leave blank for defaults. Existing files stay in place.',
+  '保存第一个接口后即可设置通用选项与默认路由，也可以先从 WebDAV 拉取配置。':
+    'Save your first API profile or pull a configuration from WebDAV to edit general settings and default routing.',
+  '这些设置已变化，草稿已保留。请记录修改后重置表单。':
+    'These settings changed. Your draft is still here. Copy your edits before resetting the form.',
+  '接口 JSON': 'Profile JSON',
+  返回表单: 'Back to form',
+  '只编辑当前接口。请勿写入密钥，其他接口和系统设置将保留。':
+    'Only this profile will be edited. Keep secrets out of the JSON. Other profiles and shared settings are preserved.',
+  '当前接口 JSON': 'Current profile JSON',
+  测试此接口: 'Test this API',
+  '连接成功，已找到远端文件。': 'Connected. Found the remote file.',
+  '服务可达，未找到远端文件。请确认路径和写入权限。':
+    'The service responded but no file was found. Check the path and write permissions.',
+  '已清除本机 WebDAV 连接。': 'Local WebDAV connection removed.',
+  'WebDAV 连接已保存。': 'WebDAV connection saved.',
+  清除连接: 'Remove connection',
+  '清除本机连接及已保存的 WebDAV 密码？远端文件和本地媒体配置会保留。':
+    'Remove this local connection and its saved WebDAV password? The remote file and local media configuration will be kept.',
+  'WebDAV 连接': 'WebDAV connection',
+  '环境变量 · 只读': 'Environment · Read only',
+  已保存到本机: 'Saved locally',
+  未配置: 'Not configured',
+  '此连接由环境变量管理。移除 MEDIA_API_WEBDAV_URL 并重启控制台后可以编辑本机连接。':
+    'Environment variables control this connection. Unset MEDIA_API_WEBDAV_URL and restart the console to edit the local connection.',
+  'WebDAV 地址': 'WebDAV URL',
+  远端文件路径: 'Remote file path',
+  '远程地址需使用 HTTPS。路径相对于上方地址，包含文件名，留空使用默认文件名。':
+    'Use HTTPS for remote servers. Enter a path and filename relative to the URL above, or leave blank for the default filename.',
+  'WebDAV 用户名': 'WebDAV username',
+  匿名访问可留空: 'Optional for anonymous access',
+  'WebDAV 密码': 'WebDAV password',
+  留空沿用已保存的密码: 'Leave blank to keep the saved password',
+  '密码只存入本机系统凭据库。使用账号时，更改地址、文件路径或用户名后需重新输入密码。':
+    'Passwords are stored only in the system credential store. If you use an account, re-enter the password after changing the URL, path or username.',
+  '保存 WebDAV 设置': 'Save WebDAV settings',
+  测试连接: 'Test connection',
+  还原连接: 'Reset changes',
+  同步状态: 'Sync status',
+  '只同步已保存的媒体配置。连接信息、系统凭据和素材文件留在本机。':
+    'Only the saved media configuration is synced. Connection settings, credentials and media files stay on this device.',
+  '正在同步配置…': 'Syncing configuration…',
+  '请先保存或还原连接，再执行同步。': 'Save or reset your connection changes before syncing.',
+  '保存连接后即可上传或拉取配置。测试连接不会写入文件。':
+    'Save the connection to upload or pull a configuration. Testing the connection does not write any files.',
 };

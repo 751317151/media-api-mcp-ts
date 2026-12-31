@@ -61,8 +61,21 @@ const en: Record<string, string> = {
   'WebDAV 上还没有配置文件。': 'No configuration file exists on WebDAV yet.',
   '无法核实 WebDAV 上已有的配置版本，请先拉取核对或确认强制上传。':
     'The existing WebDAV version cannot be verified. Pull and review it or explicitly confirm a forced upload.',
-  '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。':
-    'WebDAV is not configured. Set MEDIA_API_WEBDAV_URL and related environment variables, then restart the console.',
+  '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。':
+    'WebDAV is not configured. Save a connection in System settings or set MEDIA_API_WEBDAV_URL.',
+  '无法使用系统凭据库。请检查系统权限或使用 WebDAV 环境变量。':
+    'Cannot access the system credential store. Check permissions or use WebDAV environment variables.',
+  '未找到 WebDAV 密码，请重新输入并保存。': 'WebDAV password not found. Enter and save it again.',
+  '无法读取本机 WebDAV 设置，请检查配置目录中的 .webdav-settings.json 文件。':
+    'Cannot read local WebDAV settings. Check the .webdav-settings.json file in the configuration directory.',
+  'WebDAV 连接设置已变化，请重新载入后再试。':
+    'WebDAV connection settings changed. Reload the connection and try again.',
+  '请检查 WebDAV 地址、文件路径、用户名和密码。': 'Check the WebDAV URL, file path, username and password.',
+  '首次设置或更改地址、文件路径、用户名时，请输入 WebDAV 密码。':
+    'Enter the WebDAV password for a new connection or after changing the URL, file path or username.',
+  '填写 WebDAV 密码时也需要用户名。': 'A WebDAV password requires a username.',
+  '连接已更新，但未能清除系统凭据库中的旧 WebDAV 密码。':
+    'The connection was updated, but the old WebDAV password could not be removed from the system credential store.',
   '没有可上传的本地配置。': 'No local configuration to upload.',
   '本地配置不是有效的媒体配置。': 'The local configuration is not a valid media configuration.',
   'WebDAV 上的配置不是有效的媒体配置。': 'The configuration on WebDAV is not a valid media configuration.',

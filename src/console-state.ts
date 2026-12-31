@@ -16,9 +16,9 @@ import {
   webdavGet,
   webdavInfo,
   webdavPut,
-  webdavSettings,
   writeWebDavSync,
 } from './core/webdav.js';
+import { checkWebdavConnection, resolveWebdav } from './core/webdav-settings.js';
 import { discard } from './core/workspace.js';
 import { readTasks, type TaskFilter, taskPage } from './tasks/directory.js';
 import { usageReport } from './tasks/limits.js';
@@ -252,7 +252,7 @@ const restoreInput = z.strictObject({
   confirm_history: z.boolean().optional(),
 });
 // 在配置写锁内读取当前配置并执行写入流程；锁文件写入 PID，结束时清理临时锁。
-async function withConfigLock<T>(path: string, run: (prev: string) => Promise<T>): Promise<T> {
+export async function withConfigLock<T>(path: string, run: (prev: string) => Promise<T>): Promise<T> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lockPath = `${path}.lock`;
   const lock = await acquireConfigLock(lockPath);
@@ -400,14 +400,18 @@ function matchesRemote(sync: WebDavSync | undefined, settings: WebDavSettings, e
   return (
     !!sync?.revision &&
     !!etag &&
+    sync.connection === settings.connection &&
     sync.url === settings.url &&
     sync.path === settings.path &&
     sync.etag === etag
   );
 }
-// 查询 WebDAV 配置状态；未配置环境变量时只返回 configured:false，不发起网络请求。
-export async function webdavStatus(path: string): Promise<WebDavStatus> {
-  const settings = webdavSettings();
+// 查询已生效的连接。未设置时不访问远端。
+export async function webdavStatus(path: string, expected?: string): Promise<WebDavStatus> {
+  const settings = await resolveWebdav(path, expected);
+  return statusFor(path, settings);
+}
+async function statusFor(path: string, settings?: WebDavSettings): Promise<WebDavStatus> {
   if (!settings) return { configured: false };
   const base: WebDavStatus = { configured: true, url: settings.url, path: settings.path, synced: false };
   try {
@@ -425,7 +429,13 @@ export async function webdavStatus(path: string): Promise<WebDavStatus> {
 }
 async function finishSync(path: string, settings: WebDavSettings, etag: string | null, local: string) {
   try {
-    await writeWebDavSync(path, { etag, url: settings.url, path: settings.path, revision: local });
+    await writeWebDavSync(path, {
+      connection: settings.connection,
+      etag,
+      url: settings.url,
+      path: settings.path,
+      revision: local,
+    });
   } catch {
     return {
       configured: true,
@@ -438,12 +448,12 @@ async function finishSync(path: string, settings: WebDavSettings, etag: string |
       ),
     };
   }
-  return webdavStatus(path);
+  return statusFor(path, settings);
 }
 // 上传当前本地配置到 WebDAV；沿用本地修订号保护，并记录远端 ETag 以发现其他设备的修改。
-export async function webdavPush(path: string, expected: string, force = false) {
-  const settings = webdavSettings();
-  requireThat(settings, '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。');
+export async function webdavPush(path: string, expected: string, force = false, connection?: string) {
+  const settings = await resolveWebdav(path, connection);
+  requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
   const text = await source(path);
   requireThat(text, '没有可上传的本地配置。');
   try {
@@ -459,6 +469,7 @@ export async function webdavPush(path: string, expected: string, force = false) 
       !sync?.revision ||
       !sync.etag ||
       !remote.etag ||
+      sync.connection !== settings.connection ||
       sync.url !== settings.url ||
       sync.path !== settings.path
     )
@@ -466,6 +477,7 @@ export async function webdavPush(path: string, expected: string, force = false) 
     fail('WebDAV 上的配置已被其他设备修改，请先拉取核对。', undefined, 'webdav_conflict');
   }
   if (text !== (await source(path))) throw new Conflict();
+  await checkWebdavConnection(path, connection ?? settings.connection);
   const result = await webdavPut(
     settings,
     text,
@@ -482,9 +494,9 @@ export class HistoryConfirmation extends Problem {
   }
 }
 // 从 WebDAV 拉取配置并替换本地文件，保留 .bak 备份，并记录同步状态。
-export async function webdavPull(path: string, expected: string, confirmed?: string) {
-  const settings = webdavSettings();
-  requireThat(settings, '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。');
+export async function webdavPull(path: string, expected: string, confirmed?: string, connection?: string) {
+  const settings = await resolveWebdav(path, connection);
+  requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
   const remote = await webdavGet(settings);
   let cfg: Config;
   try {
@@ -494,9 +506,12 @@ export async function webdavPull(path: string, expected: string, confirmed?: str
   }
   const target = revision(remote.text);
   await withConfigLock(path, async (prev) => {
+    await checkWebdavConnection(path, connection ?? settings.connection);
     const current = revision(prev);
     // 不依赖远端是否提供 ETag。确认仅适用于这次核对的本地和远端内容。
-    const confirmation = revision(JSON.stringify([path, current, target]));
+    const confirmation = revision(
+      JSON.stringify([path, current, target, settings.url, settings.path, settings.connection]),
+    );
     if (confirmed !== undefined && (confirmed !== confirmation || expected !== current))
       fail('配置已变化，请刷新后重新拉取并核对历史保留策略。', undefined, 'history_confirmation_expired');
     if (expected !== current) throw new Conflict();

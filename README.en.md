@@ -56,7 +56,7 @@ Open **接口配置 → 表单配置 → 添加接口 → 导入 cURL** in the l
 
 The importer recognizes JSON, multipart `-F` with `image=@example.png` or repeated `image[]=@example.png`, Bearer and common API key headers. Select the capability first for custom paths. Enable same-path multipart image-to-image only if the provider supports it. The default limit is one reference for this option. Agents supply the actual images when calling MCP. For a [sample request](README.md), see the Chinese guide.
 
-Request templates preserve the example's supported fields. Review the output count limit, reference count, response format (`url`, `b64_json` or omitted), result mappings and any polling requirements. Unsupported options, redirects, query strings, pipelines and external request bodies are rejected. Use advanced JSON for other mappings.
+Request templates preserve the example's supported fields. Review the output count limit, reference count, response format (`url`, `b64_json` or omitted), result mappings and any polling requirements. Unsupported options, redirects, query strings, pipelines and external request bodies are rejected. After saving, open **Profile JSON** to edit other mappings.
 
 ### Migration from the Python server
 
@@ -77,7 +77,7 @@ Ask the agent to run `media_status` for a real project and `media_list_models` w
 
 Generated and recovered files keep their absolute paths in `files` and `media[i].path`. Pass an authorized image’s `media[i].relative_path` directly as `image` for a variation or animation in the same project. It uses forward slashes on every platform.
 
-Use [model_settings](examples/model-settings.json) in the advanced JSON editor to set per-model limits, tags and prices. Filter `media_list_models` with `{"capability":"image","tag":"draft"}` and inspect `selection_reason` in `media_validate_request`. `enabled` is the local switch, `configured` is the local credential check and `remote_verified:null` means remote access is unknown. A disabled default requires an explicit alternative.
+Use [model_settings](examples/model-settings.json) in the profile JSON editor to set per-model limits, tags and prices. Filter `media_list_models` with `{"capability":"image","tag":"draft"}` and inspect `selection_reason` in `media_validate_request`. `enabled` is the local switch, `configured` is the local credential check and `remote_verified:null` means remote access is unknown. A disabled default requires an explicit alternative.
 
 | Tool | Usage |
 | --- | --- |
@@ -176,8 +176,15 @@ The steps below use the Chinese labels shown in the default console. In the Engl
 | 任务与用量 | Tasks and usage |
 | 项目素材 | Project assets |
 | 系统设置 | System settings |
+| 通用设置 | General |
+| WebDAV 同步 | WebDAV sync |
+| 备份与恢复 | Backup and restore |
+| 接口 JSON | Profile JSON |
+| 测试此接口 | Test this API |
 
-In the console, open **接口配置 → 表单配置** to create a custom API or start with a preset. Enter the base URL, model and authentication details, choose the supported capabilities and check the final request URL. Each operation has its own path, optional model override, result mapping and polling options. Click **保存接口** to save locally. This performs no provider request. Select **默认路由** to choose between configured providers for each capability. Use **高级 JSON** for custom body templates or advanced options.
+In the console, open **接口配置 → 表单配置** to create a custom API or start with a preset. Enter the base URL, model and authentication details, choose the supported capabilities and check the final request URL. Each operation has its own path, optional model override, result mapping and polling options. Click **保存接口** to save locally. This performs no provider request. Select a saved profile and open **Profile JSON** to edit just that provider's templates. **Test this API** lists only that profile's capabilities and models. Test drafts stay separate for each profile.
+
+Open **System settings** from the sidebar or append `/settings` to the private console link. **General** controls process concurrency, history retention, output folders and shared budgets. **Default routing** sets the global and per-capability defaults. Each page saves independently. **Advanced JSON** lets you import a whole configuration, merge presets or load an example. Keep secrets out of JSON.
 
 Click **获取模型** to request `GET /models` under the current API base, such as `/v1/models`. Search the returned IDs and choose a default, an operation override or several additional IDs. Model fields also accept manual input. A typed key can be used before saving. For an environment variable, save the binding first. Fetching the list never submits a generation or saves credentials. The agent sees only models saved in the configuration.
 
@@ -185,7 +192,7 @@ Enable **图生图** in the profile form and verify the upload path, model, form
 
 The **API Key** password field writes to the OS credential store through the authenticated loopback service. Saved keys are never returned to the browser. A blank field preserves the key for the same profile name and base URL. Re-enter it if either changes, or select **环境变量** and enter only the variable name. Removing a profile leaves system credentials intact. The console asks for confirmation before discarding drafts, deleting profiles or changing base URLs.
 
-Both the form and advanced JSON editor offer **Restore previous backup** only for a valid `config.json.bak`. Check its timestamp, size and retention period before confirming. The service checks the revisions of both files under the write lock. If either changed, it stops and keeps your draft. After a successful restore, the previous configuration becomes the new backup. Removing the last profile moves the current file to the backup. With no current file, restoring consumes that backup and creating a new configuration preserves it.
+**System settings → Backup and restore** shows the local configuration path and offers **Restore previous backup** only for a valid `config.json.bak`. Check its timestamp, size and retention period before confirming. The service checks the revisions of both files under the write lock. If either changed, it stops and keeps your draft. After a successful restore, the previous configuration becomes the new backup. Removing the last profile moves the current file to the backup. With no current file, restoring consumes that backup and creating a new configuration preserves it.
 
 - **Tasks and usage** pages through recovery codes and submission history independently, ten rows at a time. While requests or pending tasks remain, the page refreshes the selected rows, counts, shared budget, per-profile totals and seven-day UTC trend. Polling pauses when you leave the page. Expand **Result files** to check which files still match the recorded versions. Task cancellation requires confirmation. Use the agent tools for recovery.
 - **Project assets** supports filename, type and tag filters and sorting by name, size or modification time. Each page loads 120 items. Select up to 120 across loaded pages to apply or clear tags. Validation runs on at most two files at once, subject to the shared `max_concurrency` limit. A single transaction writes the entire batch after all checks pass. Failed validation or cancellation before the write leaves the original tags intact. Changing filters or sorting clears the selection.
@@ -197,7 +204,14 @@ For stateless Streamable HTTP set a strong random `MEDIA_API_HTTP_TOKEN` of at l
 
 ## WebDAV configuration sync
 
-You can keep `config.json` in a WebDAV folder and reuse it on another device. Configure the environment below, restart the console or run the CLI command, and the password stays in the environment: it is never written to the configuration, the sync record or browser responses.
+You can keep `config.json` in a WebDAV folder and reuse it on another device. Open **System settings → WebDAV sync**. You can save a connection and pull a remote file before creating any API profiles.
+
+1. Enter the WebDAV root URL and relative file path, for example `https://cloud.example/dav` and `work/media.json`. Supply both username and password for Basic authentication or leave both blank for anonymous access.
+2. Choose **Test connection** to check the remote file without saving settings or uploading anything. A missing file does not establish write access.
+3. Choose **Save WebDAV settings**. The console and CLI share the connection. The URL, path and username are stored alongside your configuration in `config.json.webdav-settings.json`. The password is stored only in the system credential store. You can reuse it by leaving the field blank when the URL, path and username are unchanged. Re-enter it after changing any of these fields.
+4. Upload, pull or refresh status manually. Save or reset any connection edits first. **Remove connection** asks for confirmation and removes the local settings and stored password. Sync and restore apply only to the media configuration. Connection settings, stored credentials and media files stay on this device.
+
+If you already use environment variables or the credential store is unavailable, use the settings below. When `MEDIA_API_WEBDAV_URL` is set, the environment takes precedence as a group and the form becomes read-only. Unset it and restart the console to edit the local connection. Passwords never appear in browser responses, configuration files or sync records.
 
 | Variable | Description |
 | --- | --- |
@@ -211,7 +225,7 @@ node dist/cli.js webdav push
 node dist/cli.js webdav pull
 ```
 
-Use the WebDAV controls on the configuration page to upload, pull or refresh status. Each remote request times out after 15 seconds. Redirects are refused.
+Each remote request times out after 15 seconds. Redirects are refused.
 
 - **Upload** sends the saved file and keeps draft edits, including edits made during the upload. Creation uses `If-None-Match: *` and updates use `If-Match`.
 - **Before overwriting an existing remote file**, check both copies. Upload pauses when the local record is missing or outdated, the target changed, the remote version changed, or a strong ETag is unavailable. To authorize replacement, confirm in the console or run `node dist/cli.js webdav push --force`. Without a strong ETag, the server can check only that the remote file still exists. Concurrent edits may be overwritten.

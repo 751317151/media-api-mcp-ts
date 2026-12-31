@@ -1,7 +1,9 @@
+import { writeFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { consoleServer } from '../src/console.js';
+import { webdavStatus } from '../src/console-state.js';
 import { CONFIG_LIMIT, starter } from '../src/core/config.js';
 import {
   readWebDavSync,
@@ -240,7 +242,7 @@ describe('console WebDAV sync', () => {
     const push = await send('/api/webdav', 'POST', { action: 'push', revision });
     expect(push.status).toBe(400);
     expect(await push.json()).toEqual({
-      error: '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。',
+      error: '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。',
     });
     const bad = await send('/api/webdav', 'POST', { action: 'sync', revision });
     expect(bad.status).toBe(400);
@@ -467,5 +469,250 @@ describe('console WebDAV sync', () => {
       synced: false,
       error: '无法连接 WebDAV 服务。',
     });
+  });
+});
+
+const vault = vi.hoisted(() => ({
+  values: new Map<string, string>(),
+  fail: false,
+  missing: false,
+  undeletable: false,
+}));
+vi.mock('@napi-rs/keyring', () => ({
+  AsyncEntry: class {
+    constructor(
+      public service: string,
+      public key: string,
+    ) {}
+    async getPassword() {
+      return vault.missing ? null : (vault.values.get(this.key) ?? null);
+    }
+    async setPassword(value: string) {
+      if (vault.fail) throw Error(value);
+      vault.values.set(this.key, value);
+    }
+    async deleteCredential() {
+      if (vault.undeletable) throw Error('vault locked');
+      return vault.values.delete(this.key);
+    }
+  },
+}));
+
+describe('WebDAV connection form', () => {
+  const endpoint = '/api/webdav/settings';
+  beforeEach(() => {
+    setEnv({});
+    vault.values.clear();
+    vault.fail = false;
+    vault.missing = false;
+    vault.undeletable = false;
+  });
+  it('tests without saving, persists outside config, reuses the password only for the same target and clears it', async () => {
+    const password = 'private test value';
+    const dav = await davServer({ auth: `Basic ${Buffer.from(`user:${password}`).toString('base64')}` });
+    const { config, send } = await consoleFixture();
+    const get = async () => (await send(endpoint, 'GET')).json();
+    const initial = await get();
+    expect(initial).toMatchObject({
+      source: 'none',
+      url: '',
+      path: 'media-api-mcp-ts-config.json',
+      user: '',
+      has_password: false,
+    });
+    const draft = {
+      url: `${dav.url}/`,
+      path: '/config.json',
+      user: 'user',
+      password,
+      revision: initial.revision,
+    };
+    const test = await send('/api/webdav/test', 'POST', draft);
+    expect(await test.json()).toMatchObject({ exists: false });
+    expect(await get()).toEqual(initial);
+    expect(vault.values.size).toBe(0);
+    expect(dav.state.requests).toEqual(['HEAD /config.json']);
+    const saved = await (await send(endpoint, 'PUT', draft)).json();
+    expect(saved).toMatchObject({
+      source: 'local',
+      url: dav.url,
+      path: 'config.json',
+      user: 'user',
+      has_password: true,
+    });
+    expect(saved.revision).not.toBe(initial.revision);
+    expect(await get()).toEqual(saved);
+    expect([...vault.values.values()]).toEqual([password]);
+    expect(JSON.stringify(saved)).not.toContain(password);
+    expect(await readFile(`${config}.webdav-settings.json`, 'utf8')).not.toContain(password);
+    expect((await (await send('/api/state', 'GET')).json()).config).toBeNull();
+    expect((await send(endpoint, 'PUT', draft)).status).toBe(409);
+    const reuse = { ...draft, revision: saved.revision, password: '' };
+    expect((await send('/api/webdav/test', 'POST', reuse)).status).toBe(200);
+    for (const changed of [{ url: `${dav.url}/other` }, { user: 'someone' }, { path: 'other.json' }]) {
+      expect((await send('/api/webdav/test', 'POST', { ...reuse, ...changed })).status).toBe(400);
+      expect((await send(endpoint, 'PUT', { ...reuse, ...changed })).status).toBe(400);
+    }
+    expect(dav.state.requests).toHaveLength(2);
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    await writeFile(config, text);
+    const { revision } = await (await send('/api/state', 'GET')).json();
+    const push = (connection_revision: string) =>
+      send('/api/webdav', 'POST', { action: 'push', revision, connection_revision });
+    expect((await push(initial.revision)).status).toBe(409);
+    expect((await push(saved.revision)).status).toBe(200);
+    expect(dav.state.text).toBe(text);
+    expect(await readFile(`${config}.webdav.json`, 'utf8')).not.toContain(password);
+    expect(await webdavStatus(config)).toMatchObject({ synced: true });
+    const rotated = await (await send(endpoint, 'PUT', { ...reuse, password: 'replacement' })).json();
+    expect([...vault.values.values()]).toEqual(['replacement']);
+    expect((await send(endpoint, 'DELETE', { revision: saved.revision })).status).toBe(409);
+    expect((await send(endpoint, 'DELETE', { revision: rotated.revision })).status).toBe(200);
+    expect(vault.values.size).toBe(0);
+    expect(await get()).toEqual(initial);
+    expect(await readFile(config, 'utf8')).toBe(text);
+    expect(await webdavStatus(config)).toEqual({ configured: false });
+  });
+  it.each(['push', 'pull'])(
+    'stops an in-flight %s if another console changes the connection',
+    async (action) => {
+      const local = JSON.stringify(starter('https://local.example/v1', 'one', 'studio', 'none'));
+      const remote = JSON.stringify(starter('https://remote.example/v1', 'two', 'studio', 'none'));
+      const dav = await davServer({ text: remote });
+      const { config, send } = await consoleFixture();
+      const initial = await (await send(endpoint, 'GET')).json();
+      const saved = await (
+        await send(endpoint, 'PUT', {
+          revision: initial.revision,
+          url: dav.url,
+          user: '',
+          path: 'config.json',
+        })
+      ).json();
+      await writeFile(config, local);
+      const file = `${config}.webdav-settings.json`;
+      const current = JSON.parse(await readFile(file, 'utf8'));
+      const { revision } = await (await send('/api/state', 'GET')).json();
+      dav.server.once('request', () =>
+        writeFileSync(file, JSON.stringify({ ...current, path: 'another.json' })),
+      );
+      const response = await send('/api/webdav', 'POST', {
+        action,
+        revision,
+        connection_revision: saved.revision,
+        force: true,
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'webdav_settings_changed' });
+      expect(await readFile(config, 'utf8')).toBe(local);
+      expect(dav.state.text).toBe(remote);
+      expect(dav.state.puts).toHaveLength(0);
+      expect(await readWebDavSync(config)).toBeUndefined();
+    },
+  );
+  it('keeps the last usable password when readback fails and warns if removing old credentials fails', async () => {
+    const { config, send } = await consoleFixture();
+    const dav = await davServer();
+    const get = async () => (await send(endpoint, 'GET')).json();
+    const draft = {
+      url: dav.url,
+      path: 'config.json',
+      user: 'person',
+      password: 'before',
+      revision: (await get()).revision,
+    };
+    const saved = await (await send(endpoint, 'PUT', draft)).json();
+    vault.missing = true;
+    const failure = await send(
+      endpoint,
+      'PUT',
+      { ...draft, password: 'after', revision: saved.revision },
+      'en',
+    );
+    expect(failure.status).toBe(400);
+    expect((await failure.json()).error).toMatch(/credential store/);
+    expect(await get()).toEqual(saved);
+    expect([...vault.values.values()]).toEqual(['before']);
+    vault.missing = false;
+    expect(await webdavStatus(config)).toMatchObject({ configured: true, exists: false });
+    vault.undeletable = true;
+    const warning = await (await send(endpoint, 'DELETE', { revision: saved.revision }, 'en')).json();
+    expect(warning.source).toBe('none');
+    expect(warning.warning).toMatch(/could not be removed/);
+  });
+  it('rejects a manually retargeted account and preserves an unreadable local settings file', async () => {
+    const dav = await davServer();
+    const { config, send } = await consoleFixture();
+    const initial = await (await send(endpoint, 'GET')).json();
+    const draft = {
+      url: dav.url,
+      user: 'one',
+      password: 'private',
+      path: 'config.json',
+      revision: initial.revision,
+    };
+    expect((await send(endpoint, 'PUT', draft)).status).toBe(200);
+    const file = `${config}.webdav-settings.json`;
+    const original = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...original, url: `${dav.url}/elsewhere` }));
+    const invalid = await send('/api/webdav', 'GET', undefined, 'en');
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error).toMatch(/password not found/i);
+    expect(dav.state.requests).toEqual([]);
+    await writeFile(file, '{');
+    expect((await send(endpoint, 'GET')).status).toBe(400);
+    expect((await send(endpoint, 'PUT', draft)).status).toBe(400);
+    expect(await readFile(file, 'utf8')).toBe('{');
+  });
+  it('accepts anonymous local settings, validates input and never falls back to plain text', async () => {
+    const dav = await davServer();
+    const { config, send } = await consoleFixture();
+    const read = async () => (await send(endpoint, 'GET')).json();
+    const draft = { url: dav.url, path: '', user: '', revision: (await read()).revision };
+    for (const bad of [
+      { url: '' },
+      { url: 'http://example.org' },
+      { url: 'https://user:pw@example.org' },
+      { path: '../nested' },
+      { user: 'a:b', password: 'secret' },
+      { password: 'alone' },
+      { extra: true },
+    ])
+      expect((await send(endpoint, 'PUT', { ...draft, ...bad })).status).toBe(400);
+    const saved = await (await send(endpoint, 'PUT', draft)).json();
+    expect(saved).toMatchObject({
+      source: 'local',
+      path: 'media-api-mcp-ts-config.json',
+      has_password: false,
+    });
+    vault.fail = true;
+    const failed = await send(endpoint, 'PUT', {
+      ...draft,
+      revision: saved.revision,
+      user: 'u',
+      password: 'secret-value',
+    });
+    expect(failed.status).toBe(400);
+    expect(await failed.text()).not.toContain('secret-value');
+    expect(await read()).toEqual(saved);
+    expect(await readFile(`${config}.webdav-settings.json`, 'utf8')).not.toContain('secret-value');
+    expect(dav.state.requests).toHaveLength(0);
+    setEnv({
+      MEDIA_API_WEBDAV_URL: `${dav.url}/via-env`,
+      MEDIA_API_WEBDAV_USER: 'env-user',
+      MEDIA_API_WEBDAV_PASSWORD: 'env-pass',
+    });
+    const environment = await read();
+    expect(environment).toMatchObject({
+      source: 'environment',
+      url: `${dav.url}/via-env`,
+      has_password: true,
+    });
+    expect(JSON.stringify(environment)).not.toContain('env-pass');
+    expect((await send(endpoint, 'PUT', { ...draft, revision: environment.revision })).status).toBe(409);
+    expect((await send(endpoint, 'DELETE', { revision: environment.revision })).status).toBe(409);
+    expect(
+      (await send('/api/webdav/test', 'POST', { ...draft, revision: environment.revision })).status,
+    ).toBe(409);
   });
 });
