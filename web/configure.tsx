@@ -1,13 +1,26 @@
-import { CloudDownload, CloudUpload, CodeXml, FlaskConical, Layers3, Settings2, Undo2 } from 'lucide-react';
+import { CloudDownload, CloudUpload, CodeXml, FlaskConical, Layers3, Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { request } from './api.js';
+import { HistoryConfirmation, request } from './api.js';
 import { ConfirmDialog, type ConfirmRequest } from './confirm.js';
 import { tr } from './i18n.js';
 import type { Document, Profile } from './profile.js';
-import { CodeSlots, editorDefault, Heading, type Save, type State, time, type WebDavStatus } from './ui.js';
+import {
+  historyChange,
+  type Restore,
+  RestoreButton,
+  type RestoreInput,
+  saveConfirmation,
+  savedDays,
+} from './restore.js';
+import { CodeSlots, editorDefault, Heading, type Save, type State, type WebDavStatus } from './ui.js';
 import { VisualProfiles } from './visual.js';
 
-export type WebDavAction = (action: 'push' | 'pull', revision: string, force?: boolean) => Promise<State>;
+export type WebDavAction = (
+  action: 'push' | 'pull',
+  revision: string,
+  force?: boolean,
+  confirmHistory?: string,
+) => Promise<State>;
 
 export function Configure({
   data,
@@ -19,7 +32,7 @@ export function Configure({
 }: {
   data: State;
   save: Save;
-  restore: (revision: string) => Promise<State>;
+  restore: Restore;
   webdav: WebDavAction;
   testing: boolean;
   onTest: (active: boolean) => void;
@@ -160,7 +173,7 @@ export function Configure({
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, formDirty]);
-  async function submit() {
+  function submit() {
     setError('');
     setMessage('');
     let parsed: unknown;
@@ -170,9 +183,19 @@ export function Configure({
       setError(tr('JSON 格式有误。请检查引号、括号和逗号。'));
       return;
     }
+    const confirmation = saveConfirmation(
+      data.config,
+      parsed,
+      () => void saveJson(parsed, true),
+      data.history_may_exist,
+    );
+    if (confirmation) setConfirm(confirmation);
+    else void saveJson(parsed);
+  }
+  async function saveJson(parsed: unknown, confirm_history = false) {
     setSaving(true);
     try {
-      const state = await save(parsed, rev);
+      const state = await save(parsed, rev, { confirm_history });
       setText(JSON.stringify(state.config, null, 2));
       setBaseline(JSON.stringify(state.config, null, 2));
       setRev(state.revision);
@@ -208,12 +231,12 @@ export function Configure({
     applyMode(next);
   }
   // 从上一份备份恢复配置，成功后同步编辑器与修订号。
-  async function restoreBackup() {
+  async function restoreBackup(input: RestoreInput) {
     setSaving(true);
     setError('');
     setMessage('');
     try {
-      const next = await restore(rev);
+      const next = await restore(input);
       setText(JSON.stringify(next.config, null, 2));
       setBaseline(JSON.stringify(next.config, null, 2));
       setRev(next.revision);
@@ -226,14 +249,14 @@ export function Configure({
     }
   }
   // 上传只读取保存过的文件。包括上传期间的编辑，只有确认拉取才放弃草稿。
-  async function runWebdav(action: 'push' | 'pull', force = false) {
+  async function runWebdav(action: 'push' | 'pull', force = false, confirmHistory?: string) {
     setWebdavBusy(true);
     if (action === 'pull') setSaving(true);
     setWebdavNotice(undefined);
     setError('');
     setMessage('');
     try {
-      const next = await webdav(action, rev, force);
+      const next = await webdav(action, rev, force, confirmHistory);
       if (action === 'pull') {
         setText(JSON.stringify(next.config, null, 2));
         setBaseline(JSON.stringify(next.config, null, 2));
@@ -246,7 +269,17 @@ export function Configure({
       });
     } catch (e) {
       const failure = e as Error & { code?: string };
-      if (action === 'push' && failure.code === 'webdav_conflict') {
+      if (action === 'pull' && e instanceof HistoryConfirmation) {
+        setConfirm({
+          title: tr('从 WebDAV 拉取'),
+          message:
+            historyChange(savedDays(data.config), e.days).message +
+            (dirty || formDirty ? tr('未保存的草稿会被放弃。') : ''),
+          confirmLabel: tr('拉取并确认清理'),
+          danger: true,
+          onConfirm: () => void runWebdav('pull', false, e.confirmation),
+        });
+      } else if (action === 'push' && failure.code === 'webdav_conflict') {
         setWebdavState((current) => (current ? { ...current, synced: false } : current));
         setConfirm({
           title: tr('远端配置已变化'),
@@ -436,32 +469,13 @@ export function Configure({
                 >
                   {tr('还原当前配置')}
                 </button>
-                {data.backup && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={saving}
-                    onClick={() =>
-                      setConfirm({
-                        title: tr('恢复上一份备份'),
-                        message:
-                          tr(
-                            '备份保存于 {}，大小 {}。恢复后当前配置会保存为新的 .bak 备份。',
-                            time.format(data.backup?.modified ?? Date.now()),
-                            `${((data.backup?.bytes ?? 0) / 1024).toFixed(1)} KB`,
-                          ) + (dirty ? tr('未保存的草稿会被放弃。') : ''),
-                        confirmLabel: tr('恢复备份'),
-                        danger: true,
-                        onConfirm: () => {
-                          void restoreBackup();
-                        },
-                      })
-                    }
-                  >
-                    <Undo2 size={16} />
-                    {tr('恢复上一份备份')}
-                  </button>
-                )}
+                <RestoreButton
+                  data={data}
+                  dirty={dirty}
+                  disabled={saving || stale || webdavBusy}
+                  ask={setConfirm}
+                  onConfirm={restoreBackup}
+                />
                 {dirty && <small>{tr('有未保存的更改')}</small>}
               </div>
               {dirty && stale && (

@@ -286,7 +286,16 @@ export class Runner {
           pending();
           return;
         }
-        while (!ticket?.entry.contentReady) {
+        const deferContent = (claim: Claim) => {
+          const minimum = Date.now() + poll.interval * 1000;
+          if ((response.retryAt ?? 0) < minimum) {
+            response.retryAt = minimum;
+            session.defer(claim, minimum);
+          }
+          pending();
+        };
+        // Inline results are fetched from the job itself, even after generation has completed.
+        while (!poll.content_path || !ticket?.entry.contentReady) {
           const providerWait = (response.retryAt ?? 0) - Date.now();
           if (ticket && providerWait > 5000) {
             pending();
@@ -314,6 +323,10 @@ export class Runner {
           }
           if (state === 'ready') break;
           if (ticket) {
+            if (ticket.entry.contentReady) {
+              deferContent(ticket);
+              return;
+            }
             const progress = poll.progress ? select(response.json, poll.progress) : undefined;
             const scale = poll.progress_scale === 'fraction' ? 100 : 1;
             if (typeof progress === 'number' && progress >= 0 && progress * scale <= 100)
@@ -325,22 +338,14 @@ export class Runner {
             }
           }
         }
+        // Save completion before parsing or downloading. Missing files can be recovered, never cancelled.
+        if (ticket && !ticket.entry.contentReady) {
+          ticket.entry.contentReady = true;
+          await session.store?.update(ticket);
+        }
+        trace.contentPending = true;
+        trace.progress = undefined;
         if (poll.content_path) {
-          const deferContent = (claim: Claim) => {
-            const minimum = Date.now() + poll.interval * 1000;
-            if ((response.retryAt ?? 0) < minimum) {
-              response.retryAt = minimum;
-              session.defer(claim, minimum);
-            }
-            pending();
-          };
-          // A terminal status may no longer be available when the content is retried.
-          if (ticket && !ticket.entry.contentReady) {
-            ticket.entry.contentReady = true;
-            await session.store?.update(ticket);
-          }
-          trace.contentPending = true;
-          trace.progress = undefined;
           const remaining = (response.retryAt ?? 0) - Date.now();
           if (remaining > 0) {
             if (ticket && (!wait || remaining > 5000)) {

@@ -12,6 +12,7 @@
   },
   "include": [
     "web/**/*.tsx",
+    "tests/**/*.tsx",
     "vite.config.ts"
   ]
 }

@@ -4,6 +4,7 @@ import { requireThat } from '../core/errors.js';
 import type { Saved, Trace } from '../core/trace.js';
 import { locateAsset } from '../media/catalog.js';
 import { readTasks } from './directory.js';
+import { cancelBindings } from './routes.js';
 import { alive, hash, readStore, requestKey, requestLifetime, type TaskStore } from './store.js';
 
 type Stage = 'preparing' | 'waiting' | 'downloading' | 'saving';
@@ -103,7 +104,8 @@ export function activeRequests(store: TaskStore | undefined, root: string) {
     }));
 }
 
-function snapshot(store: TaskStore, root: string, key: string, days: number) {
+function snapshot(store: TaskStore, root: string, key: string, cfg: Config) {
+  const days = cfg.history_days;
   const now = Date.now();
   // Read the owner, receipts and published references in the same SQLite snapshot.
   store.db.exec('BEGIN');
@@ -113,7 +115,13 @@ function snapshot(store: TaskStore, root: string, key: string, days: number) {
       .get(key, hash(root), now - requestLifetime);
     if (!row) return;
     const id = String(row.id);
-    const receipts = readTasks(store, root, { limit: Number.MAX_SAFE_INTEGER }, id).items;
+    const receipts = readTasks(
+      store,
+      root,
+      { limit: Number.MAX_SAFE_INTEGER },
+      cancelBindings(cfg),
+      id,
+    ).items;
     const files =
       days && Number(row.created) > now - days * 86400000 && store.hasTable('file_versions')
         ? store.db
@@ -156,9 +164,7 @@ function snapshot(store: TaskStore, root: string, key: string, days: number) {
 
 export async function submissionStatus(config: string, root: string, cfg: Config, requestId: string) {
   const result = readStore(config, (store) =>
-    store?.hasTable('request_runs')
-      ? snapshot(store, root, requestKey(root, requestId), cfg.history_days)
-      : undefined,
+    store?.hasTable('request_runs') ? snapshot(store, root, requestKey(root, requestId), cfg) : undefined,
   );
   if (!result) return { phase: 'unknown', next_action: 'check_provider_history', assets: [], receipts: [] };
   const { files, ...status } = result;

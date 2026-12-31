@@ -3,6 +3,7 @@ import { ACTIVITY_PAGE_SIZE } from '../src/core/limits.js';
 import { request } from './api.js';
 import { tr } from './i18n.js';
 import { price, source, usd } from './pricing.js';
+import { TaskCancel } from './task-cancel.js';
 import { type ActivityQuery, Empty, Heading, labels, type State, time } from './ui.js';
 
 // 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
@@ -136,7 +137,7 @@ function Receipts({ data, query, onQuery, onRefresh }: ActivityProps) {
     setConfirming('');
     onQuery({ ...query, status, offset });
   };
-  // 取消前要求二次确认；仅对可取消回执（非下载任务）显示按钮。
+  // 取消前要求二次确认，服务端仍需校验回执和当前接口配置。
   const cancel = async (taskId: string) => {
     setActionError('');
     setActionNotice('');
@@ -149,11 +150,11 @@ function Receipts({ data, query, onQuery, onRefresh }: ActivityProps) {
       });
       setConfirming('');
       setActionNotice(tr('已发送取消请求，请核对任务状态和服务商账单。'));
-      onRefresh();
     } catch (e) {
       setActionError((e as Error).message);
     } finally {
       setCancelling('');
+      onRefresh();
     }
   };
   return (
@@ -231,39 +232,18 @@ function Receipts({ data, query, onQuery, onRefresh }: ActivityProps) {
                 <span>
                   {tr('到期')} {time.format(task.expires)}
                 </span>
-                {task.kind !== 'download' &&
-                  (confirming === task.task_id ? (
-                    <span className="receipt-cancel">
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={cancelling === task.task_id}
-                        onClick={() => cancel(task.task_id)}
-                      >
-                        {cancelling === task.task_id ? tr('取消中…') : tr('确认取消')}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={cancelling === task.task_id}
-                        onClick={() => setConfirming('')}
-                      >
-                        {tr('返回')}
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => {
-                        setActionError('');
-                        setActionNotice('');
-                        setConfirming(task.task_id);
-                      }}
-                    >
-                      {tr('取消任务')}
-                    </button>
-                  ))}
+                <TaskCancel
+                  task={task}
+                  busy={!!cancelling}
+                  confirming={confirming === task.task_id}
+                  ask={() => {
+                    setActionError('');
+                    setActionNotice('');
+                    setConfirming(task.task_id);
+                  }}
+                  back={() => setConfirming('')}
+                  cancel={() => void cancel(task.task_id)}
+                />
               </div>
             </li>
           ))}

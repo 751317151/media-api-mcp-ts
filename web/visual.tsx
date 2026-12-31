@@ -1,15 +1,6 @@
-import {
-  Check,
-  ChevronRight,
-  Network,
-  Plus,
-  Route,
-  Server,
-  SlidersHorizontal,
-  Trash2,
-  Undo2,
-} from 'lucide-react';
+import { Check, ChevronRight, Network, Plus, Route, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { MAX_HISTORY_DAYS } from '../src/core/limits.js';
 import { ConfirmDialog, type ConfirmRequest } from './confirm.js';
 import { importedDraft } from './curl.js';
 import { CurlImport } from './curl-import.js';
@@ -33,7 +24,8 @@ import {
   saveDraft,
   templates,
 } from './profile.js';
-import { type Save, type State, time } from './ui.js';
+import { type Restore, RestoreButton, type RestoreInput, saveConfirmation } from './restore.js';
+import type { Save, State } from './ui.js';
 
 function RequestPreview({ draft, base }: { draft: Draft; base: string }) {
   return (
@@ -97,7 +89,7 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
           label={tr('提交历史保留天数')}
           type="number"
           min={0}
-          max={365}
+          max={MAX_HISTORY_DAYS}
           placeholder={tr('默认 30')}
           value={value.history_days}
           set={(v) => change({ ...value, history_days: v ? Number(v) : undefined })}
@@ -204,7 +196,7 @@ export function VisualProfiles({
 }: {
   data: State;
   save: Save;
-  restore: (revision: string) => Promise<State>;
+  restore: Restore;
   presets: Record<string, Profile>;
   dirty: boolean;
   onDirty: (value: boolean) => void;
@@ -255,12 +247,12 @@ export function VisualProfiles({
     reset(initial(next.config, selection), status);
   }
   // 从上一份备份恢复配置：成功后用返回状态刷新表单并提示。
-  async function restoreBackup() {
+  async function restoreBackup(input: RestoreInput) {
     setSaving(true);
     setError('');
     setMessage('');
     try {
-      const next = await restore(data.revision);
+      const next = await restore(input);
       load(next, original, tr('已从备份恢复配置。'));
     } catch (e) {
       setError((e as Error).message);
@@ -292,24 +284,35 @@ export function VisualProfiles({
   useEffect(() => {
     if (!dirty && stale) load(data, original, tr('已读取更新后的配置。'));
   }, [data, dirty, stale, original]);
-  async function performSubmit(remove: boolean) {
+  async function performSubmit(remove: boolean, confirm_history = false) {
     setMessage('');
     setError('');
     try {
       const next =
         remove && cfg && original ? removeProfile(cfg, original) : (routing ?? saveDraft(cfg, draft));
+      if (!remove && !confirm_history) {
+        const confirmation = saveConfirmation(
+          cfg,
+          next,
+          () => void performSubmit(false, true),
+          data.history_may_exist,
+        );
+        if (confirmation) {
+          setConfirm(confirmation);
+          return;
+        }
+      }
       const name = draft.name.trim();
       const value = remove || routing ? '' : (secret.current?.value.trim() ?? '');
       if (value && !data.credential_input) throw Error(tr('请重启本地控制台以启用系统凭据库写入。'));
       if (value && !/^[!-~]{1,4096}$/.test(value))
         throw Error(tr('API Key 含空格或无效字符，请只粘贴密钥本身。'));
       setSaving(true);
-      const updated = await save(
-        next,
-        base.revision,
-        value ? { profile: name, secret: value } : undefined,
-        next === null ? original : undefined,
-      );
+      const updated = await save(next, base.revision, {
+        credential: value ? { profile: name, secret: value } : undefined,
+        remove: next === null ? original : undefined,
+        confirm_history,
+      });
       const configured = updated.models.some((m) => m.profile === name && m.configured);
       const status = remove
         ? tr('已删除 {}。', original)
@@ -592,32 +595,13 @@ export function VisualProfiles({
                 {tr('删除接口')}
               </button>
             )}
-            {data.backup && (
-              <button
-                className="secondary"
-                type="button"
-                disabled={saving}
-                onClick={() =>
-                  setConfirm({
-                    title: tr('恢复上一份备份'),
-                    message:
-                      tr(
-                        '备份保存于 {}，大小 {}。恢复后当前配置会保存为新的 .bak 备份。',
-                        time.format(data.backup?.modified ?? Date.now()),
-                        `${((data.backup?.bytes ?? 0) / 1024).toFixed(1)} KB`,
-                      ) + (dirty ? tr('未保存的草稿会被放弃。') : ''),
-                    confirmLabel: tr('恢复备份'),
-                    danger: true,
-                    onConfirm: () => {
-                      void restoreBackup();
-                    },
-                  })
-                }
-              >
-                <Undo2 size={16} />
-                {tr('恢复上一份备份')}
-              </button>
-            )}
+            <RestoreButton
+              data={data}
+              dirty={dirty}
+              disabled={saving || stale}
+              ask={setConfirm}
+              onConfirm={restoreBackup}
+            />
           </div>
         </div>
       </form>

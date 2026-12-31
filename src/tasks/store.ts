@@ -4,7 +4,9 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Action, Operation } from '../core/config.js';
 import { fail, requireThat } from '../core/errors.js';
+import { DEFAULT_HISTORY_DAYS } from '../core/limits.js';
 import { forgetProtected, protect, unprotect } from './protection.js';
+import { receiptCancelBinding } from './routes.js';
 
 export interface Receipt {
   kind: 'poll' | 'download';
@@ -115,6 +117,7 @@ export class TaskStore {
           'CREATE TABLE IF NOT EXISTS history_inputs (run TEXT REFERENCES history(id) ON DELETE CASCADE,position INTEGER,asset TEXT,version TEXT,PRIMARY KEY(run,position));' +
           'CREATE TABLE IF NOT EXISTS asset_tags(scope TEXT,asset TEXT,tags TEXT NOT NULL,PRIMARY KEY(scope,asset));' +
           'CREATE TABLE IF NOT EXISTS task_info(code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE,kind TEXT,next_poll INTEGER,progress REAL);' +
+          'CREATE TABLE IF NOT EXISTS task_cancel(code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE,binding TEXT NOT NULL);' +
           'CREATE TABLE IF NOT EXISTS task_retry(code TEXT PRIMARY KEY REFERENCES receipts(code) ON DELETE CASCADE,until_ms INTEGER NOT NULL);' +
           'CREATE TABLE IF NOT EXISTS usage_limits(id TEXT PRIMARY KEY,created INTEGER NOT NULL,micros INTEGER,profile TEXT,pid INTEGER);' +
           'CREATE INDEX IF NOT EXISTS usage_date ON usage_limits(created);' +
@@ -261,7 +264,12 @@ export class TaskStore {
           .run(code, hash(root), created, created + ttl * 1000, blob, owner, process.pid);
         this.db
           .prepare('INSERT INTO task_info(code,kind,next_poll) VALUES(?,?,?)')
-          .run(code, entry.kind, entry.pollSeconds ? created + entry.pollSeconds * 1000 : null);
+          .run(
+            code,
+            entry.contentReady ? 'content' : entry.kind,
+            !entry.contentReady && entry.pollSeconds ? created + entry.pollSeconds * 1000 : null,
+          );
+        this.indexCancellation(root, code, entry);
         if (retryAt) this.defer(code, retryAt);
         if (step) this.db.prepare('INSERT INTO flow_receipts VALUES(?,?)').run(code, step);
         if (run)
@@ -311,14 +319,27 @@ export class TaskStore {
       this.release({ code, owner });
       fail('Could not open receipt. Check OS credentials or MEDIA_API_TASK_KEY.');
     }
-    // Earlier versions stored the pickup stage only inside the protected receipt.
+    // 旧库没有公开的取件阶段或取消标记，在正常领取时补齐。
     try {
+      if (entry.kind === 'poll' && entry.covered.length) entry.contentReady = true;
       if (entry.contentReady) this.markContent(code);
+      else {
+        this.db.prepare('INSERT OR IGNORE INTO task_info(code,kind) VALUES(?,?)').run(code, entry.kind);
+        this.indexCancellation(root, code, entry);
+      }
       return { code, owner, entry, blob };
     } catch (error) {
       this.release({ code, owner });
       throw error;
     }
+  }
+  private indexCancellation(root: string, code: string, entry: Receipt) {
+    if (entry.kind === 'poll' && !entry.contentReady && entry.cancelEndpoint)
+      this.db
+        .prepare(
+          'INSERT INTO task_cancel(code,binding) VALUES(?,?) ON CONFLICT(code) DO UPDATE SET binding=excluded.binding WHERE binding IS NOT excluded.binding',
+        )
+        .run(code, receiptCancelBinding(root, entry));
   }
   private markContent(code: string) {
     this.db
@@ -390,7 +411,7 @@ export class TaskStore {
       )
       .run(saved, saved, state, saved, key);
   }
-  history(root: string, limit: number, days = 30, offset = 0) {
+  history(root: string, limit: number, days = DEFAULT_HISTORY_DAYS, offset = 0) {
     const scope = hash(root);
     const cutoff = Date.now() - days * 86400000;
     const meta = this.hasTable('history_meta');

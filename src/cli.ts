@@ -14,7 +14,7 @@ import {
   starter,
 } from './core/config.js';
 import { authHeaders, setSecret } from './core/credentials.js';
-import { fail, requireThat, safeError, VERSION } from './core/errors.js';
+import { fail, Problem, requireThat, safeError, VERSION } from './core/errors.js';
 import { presetConfig, presets } from './providers/presets.js';
 import { generationTools } from './tools.js';
 
@@ -30,7 +30,8 @@ const help = [
   '  init --preset NAMES [--key-store]      Comma-separated presets, first per capability wins',
   `    ${presets.join(', ')}`,
   '  set-key [--profile NAME]                Hidden OS credential prompt',
-  '  webdav status|push|pull [--force]      Sync config.json with WebDAV (MEDIA_API_WEBDAV_URL)',
+  '  webdav status|push|pull               Sync config.json with WebDAV (MEDIA_API_WEBDAV_URL)',
+  '    push [--force] | pull [--confirm-history <token>]',
   '  config-path | doctor | self-test | schema [--write FILE]',
   '  client-config [json|codex]              Print registration, no changes to clients',
 ].join('\n');
@@ -123,6 +124,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         root: { type: 'string' },
         port: { type: 'string' },
         force: { type: 'boolean' },
+        'confirm-history': { type: 'string' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -208,8 +210,26 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           console.log('Uploaded local configuration to WebDAV.');
           console.log(JSON.stringify(info, null, 2));
         } else if (client === 'pull') {
-          const { source, revision, webdavPull } = await import('./console-state.js');
-          const info = await webdavPull(path, revision(await source(path)));
+          const { source, revision, webdavPull, HistoryConfirmation } = await import('./console-state.js');
+          const info = await webdavPull(path, revision(await source(path)), v['confirm-history']).catch(
+            (error) => {
+              if (error instanceof Problem && error.code === 'history_cleanup_failed')
+                fail(
+                  'Configuration saved, but history cleanup did not finish. Check the local database and reopen the console before syncing again.',
+                );
+              if (error instanceof Problem && error.code === 'history_confirmation_expired')
+                fail(
+                  'The configuration changed. Run webdav pull again to review the history retention policy.',
+                );
+              if (!(error instanceof HistoryConfirmation)) throw error;
+              const effect = error.days
+                ? `Delete submission records and asset links older than ${error.days} days`
+                : 'Disable history and delete all submission records and asset links';
+              fail(
+                `${effect} across all projects using this configuration. To confirm, repeat webdav pull --confirm-history ${error.confirmation}`,
+              );
+            },
+          );
           console.log('Downloaded WebDAV configuration to the local file.');
           console.log(JSON.stringify(info, null, 2));
         } else fail('Use webdav status, push or pull.');

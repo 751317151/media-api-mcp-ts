@@ -6,9 +6,9 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { CONFIG_LIMIT, type Config, loadConfig, parseConfig, readConfigText } from './core/config.js';
 import { publishWithSecret } from './core/credentials.js';
-import { fail, requireThat, safeError, VERSION } from './core/errors.js';
+import { fail, Problem, requireThat, safeError, VERSION } from './core/errors.js';
 import { ACTIVITY_PAGE_SIZE } from './core/limits.js';
-import { localize } from './core/locale.js';
+import { localize, translate } from './core/locale.js';
 import {
   readWebDavSync,
   type WebDavSettings,
@@ -23,12 +23,14 @@ import { discard } from './core/workspace.js';
 import { readTasks, type TaskFilter, taskPage } from './tasks/directory.js';
 import { usageReport } from './tasks/limits.js';
 import { historyWithAssets } from './tasks/provenance.js';
+import { cancelBindings } from './tasks/routes.js';
 import { discover } from './tasks/session.js';
 import { alive, readStore, TaskStore, taskPath } from './tasks/store.js';
 import { activeRequests } from './tasks/submissions.js';
 
 export const revision = (text: string) => createHash('sha256').update(text).digest('hex');
 export class Conflict extends Error {}
+export class BackupConflict extends Conflict {}
 // 配置锁仍被其他进程持有，或锁文件残留但暂时无法确认持有者已退出。
 export class LockBusy extends Conflict {
   constructor(readonly lockPath: string) {
@@ -64,15 +66,20 @@ function sweepExpired(path: string, cfg: ActivitySettings) {
     store.close();
   }
 }
-// 读取上一份配置备份的摘要，供控制台显示是否存在可恢复的备份。
+function configFromText(text: string) {
+  return parseConfig(JSON.parse(text.replace(/^\uFEFF/, '')));
+}
+// 只展示可恢复的备份，修订号和实际保留天数来自同一份内容。
 async function backupInfo(path: string) {
   try {
     const info = await lstat(`${path}.bak`);
     if (!info.isFile()) return null;
+    const text = await readConfigText(`${path}.bak`);
     return {
       path: `${path}.bak`,
-      revision: revision(await source(`${path}.bak`)),
-      bytes: info.size,
+      revision: revision(text),
+      history_days: configFromText(text).history_days,
+      bytes: Buffer.byteLength(text),
       modified: info.mtimeMs,
     };
   } catch {
@@ -80,8 +87,8 @@ async function backupInfo(path: string) {
   }
 }
 export type ActivityQuery = { status?: TaskFilter; offset?: number; history_offset?: number };
-type ActivitySettings = Pick<Config, 'history_days' | 'budget'>;
-// 只保留最近一个修订号的预算和保留天数。每次重读磁盘，外部修改也会立即失效。
+type ActivitySettings = Pick<Config, 'history_days' | 'budget'> & { bindings: ReadonlySet<string> };
+// 只缓存最近一个修订号的活动设置。每次重读磁盘，外部修改也会立即失效。
 let cachedSettings: { revision: string; settings: ActivitySettings } | undefined;
 function readConsoleConfig(text: string, rev: string) {
   let original: unknown;
@@ -91,7 +98,7 @@ function readConsoleConfig(text: string, rev: string) {
     fail('打开控制台前请检查本地配置 JSON。');
   }
   const cfg = parseConfig(original);
-  const settings = { history_days: cfg.history_days, budget: cfg.budget };
+  const settings = { history_days: cfg.history_days, budget: cfg.budget, bindings: cancelBindings(cfg) };
   cachedSettings = { revision: rev, settings };
   return { original, cfg, settings };
 }
@@ -117,7 +124,9 @@ function activitySnapshot(
         usage: cfg?.budget ? usageReport(cfg.budget, store) : undefined,
       };
       if (!query) {
-        const tasks = cfg ? readTasks(store, root, { limit: Number.MAX_SAFE_INTEGER }).items : [];
+        const tasks = cfg
+          ? readTasks(store, root, { limit: Number.MAX_SAFE_INTEGER }, cfg.bindings).items
+          : [];
         return { ...current, tasks, receipts: tasks.map((task) => task.task_id).reverse() };
       }
       const offset = query.history_offset ?? 0;
@@ -127,7 +136,14 @@ function activitySnapshot(
           : { items: [], total: 0, priced: 0, estimated_usd: 0 };
       return {
         ...current,
-        ...taskPage(store, root, query.status ?? 'all', query.offset ?? 0, ACTIVITY_PAGE_SIZE),
+        ...taskPage(
+          store,
+          root,
+          query.status ?? 'all',
+          query.offset ?? 0,
+          ACTIVITY_PAGE_SIZE,
+          cfg?.bindings,
+        ),
         history: { ...history, offset },
       };
     } finally {
@@ -151,6 +167,7 @@ export async function state(root: string, path: string, query?: ActivityQuery) {
     request_scope: revision(JSON.stringify([path, root])),
     backup: await backupInfo(path),
     config: config?.original ?? null,
+    history_may_exist: !config && existsSync(taskPath(path)),
     models: config ? (await discover(config.cfg, {})).models : [],
     ...current,
     history:
@@ -175,6 +192,7 @@ export async function activity(root: string, path: string, query: ActivityQuery 
 const writeInput = z.strictObject({
   revision: z.string(),
   config: z.unknown(),
+  confirm_history: z.boolean().optional(),
   credential: z.strictObject({ profile: z.string(), secret: z.string() }).optional(),
 });
 const removeInput = z.strictObject({ revision: z.string(), profile: z.string() });
@@ -228,7 +246,11 @@ async function acquireConfigLock(lockPath: string) {
   }
   throw new LockBusy(lockPath);
 }
-const restoreInput = z.strictObject({ revision: z.string() });
+const restoreInput = z.strictObject({
+  revision: z.string(),
+  backup_revision: z.string().length(64),
+  confirm_history: z.boolean().optional(),
+});
 // 在配置写锁内读取当前配置并执行写入流程；锁文件写入 PID，结束时清理临时锁。
 async function withConfigLock<T>(path: string, run: (prev: string) => Promise<T>): Promise<T> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -246,81 +268,122 @@ async function validateExistingBackup(path: string) {
   const prior = await optionalSource(`${path}.bak`);
   if (prior === undefined) return;
   try {
-    parseConfig(JSON.parse(prior.replace(/^\uFEFF/, '')));
+    configFromText(prior);
+    return prior;
   } catch {
     fail('已有的 .bak 文件不是媒体配置，请先移走再保存。');
   }
 }
 // 暂存成功前由本函数负责清理，避免备份写入失败后遗留文件。
-async function stageConfig(path: string, prev: string, next: string) {
+async function stageConfig(path: string, prev: string, next: string, restoring = false) {
   requireThat(Buffer.byteLength(next) <= CONFIG_LIMIT, '配置超过 4 MiB。');
-  await validateExistingBackup(path);
+  const expectedBackup = restoring ? next : await validateExistingBackup(path);
   const tmp = `${path}.${randomUUID()}.part`;
   const backup = `${tmp}.bak`;
   try {
     await writeFile(tmp, next, { mode: 0o600, flag: 'wx' });
     if (prev) await writeFile(backup, prev, { mode: 0o600, flag: 'wx' });
-    return { tmp, backup };
+    return { tmp, backup, expectedBackup, restoring };
   } catch (error) {
     await discard(tmp);
     await discard(backup);
     throw error;
   }
 }
+async function checkBackup(path: string, expected: string | undefined) {
+  if ((await optionalSource(`${path}.bak`)) !== expected) throw new BackupConflict();
+}
+type Staged = Awaited<ReturnType<typeof stageConfig>>;
+// 换存备份后发布失败时，只撤回自己的写入，不覆盖第三方随后修改的备份。
+async function rollbackBackup(path: string, prev: string, staged: Staged) {
+  if (staged.expectedBackup === undefined) {
+    if ((await optionalSource(`${path}.bak`)) === prev) await discard(`${path}.bak`);
+    return;
+  }
+  if (!staged.restoring) await writeFile(staged.backup, staged.expectedBackup, { mode: 0o600, flag: 'wx' });
+  if ((await optionalSource(`${path}.bak`)) === prev)
+    await rename(staged.restoring ? staged.tmp : staged.backup, `${path}.bak`);
+}
 // 原子发布临时文件并把上一份配置换存为 .bak；没有旧配置时用硬链接避免覆盖并发写入。
-async function publishConfig(path: string, prev: string, staged: { tmp: string; backup: string }) {
+async function publishConfig(path: string, prev: string, staged: Staged) {
+  await checkBackup(path, staged.expectedBackup);
   if (prev) {
     if ((await source(path)) !== prev) throw new Conflict();
     await rename(staged.backup, `${path}.bak`);
-    if ((await source(path)) !== prev) throw new Conflict();
-    await rename(staged.tmp, path);
+    try {
+      await checkBackup(path, prev);
+      if ((await source(path)) !== prev) throw new Conflict();
+      await rename(staged.tmp, path);
+    } catch (error) {
+      await rollbackBackup(path, prev, staged);
+      throw error;
+    }
   } else {
     await link(staged.tmp, path).catch((e) => {
       if (e.code === 'EEXIST') throw new Conflict();
       throw e;
     });
-    await discard(`${path}.bak`);
+    if (staged.restoring && (await optionalSource(`${path}.bak`)) === staged.expectedBackup)
+      await discard(`${path}.bak`);
   }
 }
-// 关闭历史保留时清理该配置下所有项目的提交记录。
+// 配置发布后立即落实保留期，避免在两次定时清理之间回退配置时又看到过期记录。
 function pruneHistory(path: string, cfg: Config) {
-  if (!cfg.history_days && existsSync(taskPath(path))) {
+  if (!existsSync(taskPath(path))) return;
+  try {
     const store = new TaskStore(path);
     try {
-      store.pruneHistory(0);
+      store.pruneHistory(cfg.history_days);
     } finally {
       store.close();
     }
+  } catch {
+    // 配置和凭据已发布，刷新时应立即重试清理，即使上一轮定时清理刚刚结束。
+    sweptAt.delete(path);
+    fail(
+      '配置已保存，但历史清理未完成。请检查本地数据库并刷新控制台。',
+      undefined,
+      'history_cleanup_failed',
+    );
   }
 }
-// 在锁内校验修订号后替换整个配置，用于备份恢复与 WebDAV 拉取。
-async function replaceConfig(path: string, next: string, cfg: Config, expected: string) {
-  await withConfigLock(path, async (prev) => {
-    if (expected !== revision(prev)) throw new Conflict();
-    const staged = await stageConfig(path, prev, next);
-    try {
-      await publishConfig(path, prev, staged);
-      pruneHistory(path, cfg);
-    } finally {
-      await discard(staged.tmp);
-      await discard(staged.backup);
-    }
-  });
+// 移除最后一个接口后仍可能保留历史，不能把没有配置文件当成没有历史。
+function reducesHistory(path: string, prev: string, days: number) {
+  return days === 0 || (prev ? days < configFromText(prev).history_days : existsSync(taskPath(path)));
+}
+// 调用方持有写锁，核对版本和确认信息后才暂存配置。
+async function replaceConfig(path: string, prev: string, next: string, cfg: Config, restoring = false) {
+  const staged = await stageConfig(path, prev, next, restoring);
+  try {
+    await publishConfig(path, prev, staged);
+    pruneHistory(path, cfg);
+  } finally {
+    await discard(staged.tmp);
+    await discard(staged.backup);
+  }
 }
 // 从上一份备份恢复配置：写前校验备份、沿用配置锁与修订号保护，并把当前配置换回 .bak 以便再次回退。
 export async function restore(req: IncomingMessage, path: string) {
   const parsed = restoreInput.safeParse(await consoleInput(req, 4096));
   requireThat(parsed.success, '恢复请求格式无效。');
-  const backupPath = `${path}.bak`;
-  const backup = await source(backupPath);
-  requireThat(backup, '备份文件不存在或不是有效的媒体配置。');
-  let cfg: Config;
-  try {
-    cfg = parseConfig(JSON.parse(backup.replace(/^\uFEFF/, '')));
-  } catch {
-    fail('备份文件不存在或不是有效的媒体配置。');
-  }
-  await replaceConfig(path, backup, cfg, parsed.data.revision);
+  const input = parsed.data;
+  await withConfigLock(path, async (prev) => {
+    if (input.revision !== revision(prev)) throw new Conflict();
+    let backup: string;
+    let cfg: Config;
+    try {
+      backup = await readConfigText(`${path}.bak`);
+      cfg = configFromText(backup);
+    } catch {
+      fail('备份文件不存在或不是有效的媒体配置。');
+    }
+    if (input.backup_revision !== revision(backup)) throw new BackupConflict();
+    requireThat(
+      input.confirm_history || !reducesHistory(path, prev, cfg.history_days),
+      '请先确认提交历史保留策略的变化。',
+    );
+    await replaceConfig(path, prev, backup, cfg, true);
+  });
 }
 export type WebDavStatus = {
   configured: boolean;
@@ -384,7 +447,7 @@ export async function webdavPush(path: string, expected: string, force = false) 
   const text = await source(path);
   requireThat(text, '没有可上传的本地配置。');
   try {
-    parseConfig(JSON.parse(text.replace(/^\uFEFF/, '')));
+    configFromText(text);
   } catch {
     fail('本地配置不是有效的媒体配置。');
   }
@@ -410,19 +473,42 @@ export async function webdavPush(path: string, expected: string, force = false) 
   );
   return finishSync(path, settings, result.etag, expected);
 }
-// 从 WebDAV 拉取配置并替换本地文件：校验远端配置、保留 .bak 备份，并记录同步状态。
-export async function webdavPull(path: string, expected: string) {
+export class HistoryConfirmation extends Problem {
+  constructor(
+    readonly days: number,
+    readonly confirmation: string,
+  ) {
+    super(translate('请先确认提交历史保留策略的变化。'));
+  }
+}
+// 从 WebDAV 拉取配置并替换本地文件，保留 .bak 备份，并记录同步状态。
+export async function webdavPull(path: string, expected: string, confirmed?: string) {
   const settings = webdavSettings();
   requireThat(settings, '未配置 WebDAV。请设置 MEDIA_API_WEBDAV_URL 等环境变量后重启控制台。');
   const remote = await webdavGet(settings);
   let cfg: Config;
   try {
-    cfg = parseConfig(JSON.parse(remote.text.replace(/^\uFEFF/, '')));
+    cfg = configFromText(remote.text);
   } catch {
     fail('WebDAV 上的配置不是有效的媒体配置。');
   }
-  await replaceConfig(path, remote.text, cfg, expected);
-  return finishSync(path, settings, remote.etag, revision(remote.text));
+  const target = revision(remote.text);
+  await withConfigLock(path, async (prev) => {
+    const current = revision(prev);
+    // 不依赖远端是否提供 ETag。确认仅适用于这次核对的本地和远端内容。
+    const confirmation = revision(JSON.stringify([path, current, target]));
+    if (confirmed !== undefined && (confirmed !== confirmation || expected !== current))
+      fail('配置已变化，请刷新后重新拉取并核对历史保留策略。', undefined, 'history_confirmation_expired');
+    if (expected !== current) throw new Conflict();
+    if (
+      !confirmed &&
+      (cfg.history_days === 0 ||
+        (existsSync(taskPath(path)) && reducesHistory(path, prev, cfg.history_days)))
+    )
+      throw new HistoryConfirmation(cfg.history_days, confirmation);
+    await replaceConfig(path, prev, remote.text, cfg);
+  });
+  return finishSync(path, settings, remote.etag, target);
 }
 export async function update(req: IncomingMessage, path: string) {
   const parsed = (req.method === 'DELETE' ? removeInput : writeInput).safeParse(
@@ -437,17 +523,24 @@ export async function update(req: IncomingMessage, path: string) {
   await withConfigLock(path, async (prev) => {
     if (input.revision !== revision(prev)) throw new Conflict();
     if (prev && 'profile' in input) {
-      await validateExistingBackup(path);
+      const prior = await validateExistingBackup(path);
       const current = await loadConfig(path);
       requireThat(
         Object.keys(current.profiles).length === 1 && current.default === input.profile,
         '仅允许移除当前最后一个接口。',
       );
       if ((await source(path)) !== prev) throw new Conflict();
+      await checkBackup(path, prior);
       await rename(path, `${path}.bak`);
       return;
     }
-    requireThat(cfg, '未找到要移除的接口。');
+    requireThat(cfg && 'config' in input, '未找到要移除的接口。');
+    if (!input.confirm_history && existsSync(taskPath(path))) {
+      requireThat(
+        prev && cfg.history_days >= configFromText(prev).history_days,
+        '请先确认提交历史保留策略的变化。',
+      );
+    }
     const staged = await stageConfig(path, prev, next);
     try {
       if (key) {

@@ -6,5 +6,7 @@ export const MAX_JSON = 96 * MiB;
 export const GALLERY_PAGE_SIZE = 120;
 export const MAX_TAG_BATCH = GALLERY_PAGE_SIZE;
 export const ACTIVITY_PAGE_SIZE = 10;
+export const DEFAULT_HISTORY_DAYS = 30;
+export const MAX_HISTORY_DAYS = 365;
 export const VERSION = '0.2.0';
 export const SERVICE = 'media-api-mcp-ts';

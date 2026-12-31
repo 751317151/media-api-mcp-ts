@@ -68,6 +68,12 @@ const en: Record<string, string> = {
   'WebDAV 上的配置不是有效的媒体配置。': 'The configuration on WebDAV is not a valid media configuration.',
   'WebDAV 请求格式无效。': 'Invalid WebDAV request.',
   '恢复请求格式无效。': 'Invalid restore request.',
+  '备份已变化，请刷新后重试。': 'The backup changed. Refresh and try again.',
+  '请先确认提交历史保留策略的变化。': 'Confirm the change to submission history retention first.',
+  '配置已变化，请刷新后重新拉取并核对历史保留策略。':
+    'The configuration changed. Refresh and pull again to review the history retention policy.',
+  '配置已保存，但历史清理未完成。请检查本地数据库并刷新控制台。':
+    'Configuration saved, but history cleanup did not finish. Check the local database and refresh the console.',
   '备份文件不存在或不是有效的媒体配置。':
     'The backup file is missing or is not a valid media configuration.',
   '已有测试请求正在处理，请等本次任务完成。':

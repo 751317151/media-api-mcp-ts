@@ -12,6 +12,7 @@ import {
   webdavTarget,
   writeWebDavSync,
 } from '../src/core/webdav.js';
+import { TaskStore } from '../src/tasks/store.js';
 import { closedUrl, davServer, sandbox } from './support.js';
 
 const envKeys = [
@@ -162,12 +163,13 @@ async function consoleFixture() {
   });
   const token = new URL(url).hash.slice(1);
   const base = new URL(url).origin;
-  const send = (path: string, method: string, body?: unknown) =>
+  const send = (path: string, method: string, body?: unknown, locale = 'zh') =>
     fetch(base + path, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
         Origin: base,
+        'X-Media-Locale': locale,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -176,6 +178,59 @@ async function consoleFixture() {
 }
 
 describe('console WebDAV sync', () => {
+  it('binds history cleanup confirmation to the local and remote copies, even without an ETag', async () => {
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    const local = JSON.stringify(cfg);
+    const dav = await davServer({ text: JSON.stringify({ ...cfg, history_days: 7 }), noEtag: true });
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, root, send } = await consoleFixture();
+    await writeFile(config, local);
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    store.record(root, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
+    const { revision } = await (await send('/api/state', 'GET')).json();
+    const pull = (confirm_history?: string) =>
+      send('/api/webdav', 'POST', { action: 'pull', revision, force: true, confirm_history });
+    const first = await pull();
+    expect(first.status).toBe(409);
+    const warning = await first.json();
+    expect(warning).toMatchObject({
+      code: 'history_confirmation',
+      history_days: 7,
+      confirmation: expect.any(String),
+    });
+    const edited = JSON.stringify({ ...cfg, history_days: 60 });
+    await writeFile(config, edited);
+    const changed = await send(
+      '/api/webdav',
+      'POST',
+      { action: 'pull', revision, confirm_history: warning.confirmation },
+      'en',
+    );
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toEqual({
+      code: 'history_confirmation_expired',
+      error: expect.stringMatching(/pull again.*review/i),
+    });
+    expect(await readFile(config, 'utf8')).toBe(edited);
+    await writeFile(config, local);
+    dav.state.text = JSON.stringify({ ...cfg, history_days: 0 });
+    const stale = await pull(warning.confirmation);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      code: 'history_confirmation_expired',
+      error: expect.stringContaining('重新拉取'),
+    });
+    const current = await (await pull()).json();
+    expect(current.history_days).toBe(0);
+    expect(await readFile(config, 'utf8')).toBe(local);
+    expect(await readdir(dirname(config))).not.toContain('config.json.bak');
+    expect(await readWebDavSync(config)).toBeUndefined();
+    expect(store.history(root, 10).total).toBe(1);
+    expect((await pull(current.confirmation)).status).toBe(200);
+    expect(store.history(root, 10).total).toBe(0);
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe(local);
+  });
   it('reports unconfigured state and rejects push or pull without settings', async () => {
     setEnv({});
     const { config, send } = await consoleFixture();

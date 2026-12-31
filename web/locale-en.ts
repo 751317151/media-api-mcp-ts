@@ -676,8 +676,23 @@ export const en: Record<string, string> = {
     'The configuration will be pulled from {} and overwrite the local file. The current configuration is kept as a .bak backup first.',
   '未保存的草稿会被放弃。': 'Unsaved drafts will be discarded.',
   拉取: 'Pull',
-  '备份保存于 {}，大小 {}。恢复后当前配置会保存为新的 .bak 备份。':
-    'Backup saved at {}, size {}. Restoring saves the current configuration as a new .bak backup.',
+  '备份保存于 {}，大小 {}。': 'Backup saved at {}, size {}. ',
+  '当前配置会保存为新的 .bak 备份。': 'The current configuration will become the new .bak backup. ',
+  '恢复后将移除已使用的 .bak 备份。': 'The .bak file will be removed after restoration. ',
+  '提交历史将保留 {} 天。': 'Submission history will be kept for {} days. ',
+  '提交历史保留期仍为 {} 天。': 'Submission history retention stays at {} days. ',
+  '提交历史保留期将从 {} 天改为 {} 天。':
+    'Submission history retention will change from {} days to {} days. ',
+  '将关闭历史记录，立即清除该配置下所有项目的提交历史和素材关联。':
+    'This disables history and immediately clears submission records and asset links for all projects using this configuration. ',
+  '该配置下所有项目中超过 {} 天的提交历史和素材关联将被清理。':
+    'Submission records and asset links older than {} days will be deleted for all projects using this configuration. ',
+  '配置备份无法恢复这些记录。项目文件、回执和预算记录会保留。':
+    'A configuration backup cannot restore these records. Project files, receipts and budget records are kept. ',
+  恢复并确认清理: 'Restore and confirm cleanup',
+  确认清理提交历史: 'Confirm submission history cleanup',
+  保存并确认清理: 'Save and confirm cleanup',
+  拉取并确认清理: 'Pull and confirm cleanup',
   'WebDAV 同步': 'WebDAV sync',
   '正在读取 WebDAV 状态…': 'Reading WebDAV status…',
   '未配置 WebDAV。设置环境变量 MEDIA_API_WEBDAV_URL（以及可选的 MEDIA_API_WEBDAV_USER、MEDIA_API_WEBDAV_PASSWORD、MEDIA_API_WEBDAV_PATH）并重启控制台后，可在此上传或拉取配置，也可使用命令行 webdav 子命令。':

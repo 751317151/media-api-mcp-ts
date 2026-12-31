@@ -47,8 +47,11 @@ export type HistoryRow = {
 export type Save = (
   json: unknown,
   revision: string,
-  credential?: { profile: string; secret: string },
-  remove?: string,
+  options?: {
+    credential?: { profile: string; secret: string };
+    remove?: string;
+    confirm_history?: boolean;
+  },
 ) => Promise<State>;
 export type WebDavStatus = {
   configured: boolean;
@@ -68,7 +71,8 @@ export type State = {
   active_requests: { id: string; phase: string; elapsed_ms: number }[];
   config_path: string;
   config: Document | null;
-  backup?: { path: string; revision: string; bytes: number; modified: number } | null;
+  history_may_exist?: boolean;
+  backup?: { path: string; revision: string; bytes: number; modified: number; history_days: number } | null;
   credential_input?: boolean;
   revision: string;
   version: string;
@@ -80,6 +84,7 @@ export type State = {
     status: 'pending' | 'in_use' | 'download';
     kind: string | null;
     content_pending?: boolean;
+    cancellable?: boolean;
     expires: number;
     progress: number | null;
     next_poll_at: number | null;

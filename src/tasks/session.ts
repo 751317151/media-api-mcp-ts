@@ -14,11 +14,13 @@ import {
 } from '../core/config.js';
 import { authHeaders } from '../core/credentials.js';
 import { fail, IMAGE_LIMIT, MiB, requireThat, safeError, VERSION } from '../core/errors.js';
+import { DEFAULT_HISTORY_DAYS } from '../core/limits.js';
 import type { Saved, Trace } from '../core/trace.js';
 import { type Context, outputFolder, workspace } from '../core/workspace.js';
-import { controlsFor, endpoint, type FileInput } from '../providers/adapter.js';
+import { controlsFor, type FileInput } from '../providers/adapter.js';
 import type { Arguments } from '../tools.js';
 import { budgetSummary, priceSource } from './limits.js';
+import { receiptRoutes } from './routes.js';
 import { type Claim, type Receipt, readStore, TaskStore, taskPath } from './store.js';
 import { finishRun, recordOutput, startRun, submissionStatus, updateStage } from './submissions.js';
 
@@ -99,7 +101,13 @@ export async function discover(cfg: Config, args: Arguments) {
   }
   return { models, default: cfg.default, defaults: cfg.defaults };
 }
-export function snapshots(config: string, root: string, history = false, limit = 20, days = 30) {
+export function snapshots(
+  config: string,
+  root: string,
+  history = false,
+  limit = 20,
+  days = DEFAULT_HISTORY_DAYS,
+) {
   const empty = { items: [], total: 0, priced: 0, estimated_usd: 0 };
   if ((history && !days) || !existsSync(taskPath(config))) return history ? empty : { receipts: [] };
   const db = new TaskStore(config, true);
@@ -168,11 +176,7 @@ export function recordFor(
     pollSeconds: kind === 'poll' ? poll?.interval : undefined,
     history,
     max: mediaLimit(t),
-    endpoint: poll ? endpoint(t.profile, poll.path, '{id}') : '',
-    cancelEndpoint: poll?.cancel
-      ? `${poll.cancel.method} ${endpoint(t.profile, poll.cancel.path, '{id}')}`
-      : undefined,
-    contentEndpoint: poll?.content_path ? endpoint(t.profile, poll.content_path, '{id}') : undefined,
+    ...receiptRoutes(t.profile, poll),
   };
 }
 export class Session {

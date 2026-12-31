@@ -1,11 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { consoleServer } from '../src/console.js';
-import { starter } from '../src/core/config.js';
+import { parseConfig, resolveModel, starter } from '../src/core/config.js';
 import { taskSnapshot } from '../src/tasks/directory.js';
 import { usageReport } from '../src/tasks/limits.js';
+import { recordFor } from '../src/tasks/session.js';
 import { hash, TaskStore } from '../src/tasks/store.js';
 import { makePng, sandbox, wav } from './support.js';
 
@@ -19,15 +21,82 @@ async function fixture() {
     server.closeAllConnections();
     server.close();
   });
-  const call = (path: string, body?: unknown) =>
+  const call = (path: string, body?: unknown, method = body ? 'PUT' : 'GET') =>
     fetch(base + path, {
-      method: body ? 'PUT' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, Origin: base, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
     });
-  return { ...paths, call, base, token };
+  const restore = (body: unknown) => call('/api/config/restore', body, 'POST');
+  return { ...paths, call, restore, base, token };
 }
 describe('local operator console', () => {
+  it('reports cancellation only for idle poll receipts matching the configured routes without opening them', async () => {
+    const { config, root, call } = await fixture();
+    const key = randomBytes(32).toString('base64');
+    vi.stubEnv('MEDIA_API_TASK_KEY', key);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const poll = { path: 'jobs/{id}', cancel: { method: 'POST', path: 'private-cancel/{id}' } };
+    const raw = {
+      version: 2,
+      default: 'studio',
+      profiles: {
+        studio: {
+          base_url: 'https://example.org/v1',
+          auth: { type: 'none' },
+          model: 'one',
+          images: { generate: { path: 'images/generations', poll } },
+        },
+      },
+    };
+    await writeFile(config, JSON.stringify(raw));
+    const target = resolveModel(parseConfig(raw), 'image', {});
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    const entry = recordFor(target, join(root, 'art_source/images'), 1, 'poll', 'PRIVATE_JOB');
+    const job = await store.begin(root, entry, 3600);
+    const list = async (route = '/api/activity') => (await (await call(route)).json()).tasks;
+    expect(await list()).toMatchObject([{ status: 'in_use', cancellable: false }]);
+    store.release(job);
+    const unsupported = await store.begin(root, { ...entry, cancelEndpoint: undefined }, 3600);
+    store.release(unsupported);
+    const download = await store.begin(root, { ...entry, kind: 'download' }, 3600);
+    store.release(download);
+    const pickup = await store.begin(root, { ...entry, contentReady: true }, 3600);
+    store.release(pickup);
+    vi.stubEnv('MEDIA_API_TASK_KEY', 'unavailable');
+    for (const route of ['/api/activity', '/api/state', '/api/state?paged=1']) {
+      const tasks = await list(route);
+      expect(tasks).toMatchObject([
+        { task_id: pickup.code, content_pending: true, cancellable: false },
+        { status: 'download', cancellable: false },
+        { task_id: unsupported.code, cancellable: false },
+        { task_id: job.code, cancellable: true },
+      ]);
+      expect(JSON.stringify(tasks)).not.toMatch(/private-cancel|PRIVATE_JOB|example.org|binding/);
+    }
+    poll.cancel.method = 'DELETE';
+    await writeFile(config, JSON.stringify(raw));
+    expect((await list()).at(-1).cancellable).toBe(false);
+    poll.cancel.method = 'POST';
+    await writeFile(config, JSON.stringify(raw));
+    store.db.exec('DROP TABLE task_cancel');
+    expect((await list()).at(-1).cancellable).toBe(false);
+    store.db.prepare('DELETE FROM task_info WHERE code=?').run(job.code);
+    vi.stubEnv('MEDIA_API_TASK_KEY', key);
+    const next = new TaskStore(config);
+    onTestFinished(() => next.close());
+    const claim = await next.claim(root, job.code);
+    next.release(claim);
+    expect((await list()).at(-1)).toMatchObject({ kind: 'poll', cancellable: true });
+    const ready = await next.claim(root, job.code);
+    ready.entry.contentReady = true;
+    await next.update(ready);
+    next.release(ready);
+    expect((await list()).at(-1)).toMatchObject({ content_pending: true, cancellable: false });
+  });
   it('clears retained history immediately when disabled without another submission', async () => {
     const { config, root, call } = await fixture();
     const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
@@ -37,15 +106,97 @@ describe('local operator console', () => {
     store.record(root, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
     const before = await (await call('/api/state')).json();
     expect(before.history.total).toBe(1);
-    const off = await call('/api/config', {
+    const blocked = await call('/api/config', {
       revision: before.revision,
       config: { ...cfg, history_days: 0 },
     });
+    expect(blocked.status).toBe(400);
+    expect(store.history(root, 10).total).toBe(1);
+    const off = await call('/api/config', {
+      revision: before.revision,
+      config: { ...cfg, history_days: 0 },
+      confirm_history: true,
+    });
     expect(off.status).toBe(200);
     expect(store.history(root, 10).total).toBe(0);
-    const on = await call('/api/config', { revision: (await off.json()).revision, config: cfg });
+    const stillOff = await call('/api/config', {
+      revision: (await off.json()).revision,
+      config: { ...cfg, history_days: 0 },
+    });
+    expect(stillOff.status).toBe(200);
+    const on = await call('/api/config', { revision: (await stillOff.json()).revision, config: cfg });
     expect((await on.json()).history.total).toBe(0);
   });
+  it('distinguishes a published config from a failed history cleanup and retries on refresh', async () => {
+    const { config, root, call } = await fixture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    const original = JSON.stringify(cfg);
+    await writeFile(config, original);
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    store.record(root, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
+    const { revision } = await (await call('/api/state')).json();
+    store.db.exec(
+      "CREATE TRIGGER deny_cleanup BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'PRIVATE_ERROR'); END",
+    );
+    const response = await call('/api/config', {
+      revision,
+      config: { ...cfg, history_days: 0 },
+      confirm_history: true,
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      code: 'history_cleanup_failed',
+      error: expect.stringMatching(/配置已保存.*历史.*刷新/),
+    });
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe(original);
+    expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(0);
+    expect(store.history(root, 10).total).toBe(1);
+    store.db.exec('DROP TRIGGER deny_cleanup');
+    expect((await call('/api/state')).status).toBe(200);
+    expect(store.history(root, 10).total).toBe(0);
+  });
+  it.each(['save', 'recreate', 'restore'])(
+    'requires confirmation and prunes only older records across projects on %s, even between sweeps',
+    async (mode) => {
+      const { config, root, call, restore } = await fixture();
+      const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+      const original = JSON.stringify({ ...cfg, history_days: 90 });
+      const next = JSON.stringify(cfg);
+      await writeFile(config, original);
+      if (mode === 'restore') await writeFile(`${config}.bak`, next);
+      const store = new TaskStore(config);
+      onTestFinished(() => store.close());
+      const projects = [root, join(root, 'other')];
+      for (const project of projects) {
+        const info = { profile: 'studio', action: 'image', count: 1, status: 'completed' } as const;
+        const old = store.record(project, info, 90);
+        store.db.prepare('UPDATE history SET created=? WHERE id=?').run(Date.now() - 45 * 86400000, old);
+        store.record(project, info, 90);
+      }
+      let snapshot = await (await call('/api/state')).json();
+      expect(snapshot.history.total).toBe(2);
+      if (mode === 'recreate') {
+        snapshot = await (
+          await call('/api/config', { revision: snapshot.revision, profile: 'studio' }, 'DELETE')
+        ).json();
+        expect(snapshot.config).toBeNull();
+        expect(snapshot.history_may_exist).toBe(true);
+      }
+      const apply = (confirm_history?: boolean) => {
+        const input = { revision: snapshot.revision, confirm_history };
+        return mode === 'restore'
+          ? restore({ ...input, backup_revision: snapshot.backup.revision })
+          : call('/api/config', { ...input, config: cfg });
+      };
+      expect((await apply()).status).toBe(400);
+      for (const project of projects) expect(store.history(project, 10, 90).total).toBe(2);
+      expect(existsSync(config)).toBe(mode !== 'recreate');
+      expect((await apply(true)).status).toBe(200);
+      for (const project of projects) expect(store.history(project, 10, 90).total).toBe(1);
+      expect(await readFile(`${config}.bak`, 'utf8')).toBe(original);
+    },
+  );
   it('quotes effective durations including hidden controls and defaults without contacting providers', async () => {
     const { config, call, base, token } = await fixture();
     const profile = {
@@ -366,18 +517,44 @@ describe('local operator console', () => {
     expect(await readFile(config, 'utf8')).toBe(JSON.stringify(cfg));
     expect(await readFile(`${config}.bak`, 'utf8')).toBe('unrelated');
   });
+  it('rejects replaced backups and unconfirmed retention changes without touching files or history', async () => {
+    const { config, root, call, restore: post } = await fixture();
+    const original = starter('https://example.org/v1', 'one', 'studio', 'none');
+    const local = JSON.stringify(original);
+    const candidate = JSON.stringify({ ...original, history_days: 7 });
+    const replacement = JSON.stringify({ ...original, history_days: 0 });
+    const backup = `${config}.bak`;
+    await writeFile(config, local);
+    await writeFile(backup, candidate);
+    const store = new TaskStore(config);
+    onTestFinished(() => store.close());
+    const projects = [root, join(root, 'other')];
+    for (const project of projects)
+      store.record(project, { profile: 'studio', action: 'image', count: 1, status: 'completed' }, 30);
+    const epoch = store.historyEpoch();
+    const snapshot = await (await call('/api/state')).json();
+    const input = { revision: snapshot.revision, backup_revision: snapshot.backup.revision };
+    expect((await post({ revision: snapshot.revision })).status).toBe(400);
+    expect((await post(input)).status).toBe(400);
+    expect(await readFile(backup, 'utf8')).toBe(candidate);
+    await writeFile(backup, replacement);
+    expect((await post({ ...input, confirm_history: true })).status).toBe(409);
+    const updated = await (await call('/api/state')).json();
+    expect(updated.backup.history_days).toBe(0);
+    const fresh = { revision: snapshot.revision, backup_revision: updated.backup.revision };
+    expect((await post({ ...fresh, confirm_history: false })).status).toBe(400);
+    expect(await readFile(config, 'utf8')).toBe(local);
+    expect(await readFile(backup, 'utf8')).toBe(replacement);
+    expect(store.historyEpoch()).toBe(epoch);
+    for (const project of projects) expect(store.history(project, 10).total).toBe(1);
+    expect((await post({ ...fresh, confirm_history: true })).status).toBe(200);
+    for (const project of projects) expect(store.history(project, 10).total).toBe(0);
+    expect(await readFile(backup, 'utf8')).toBe(local);
+    expect(await readFile(config, 'utf8')).toBe(replacement);
+    expect((await readdir(dirname(config))).filter((file) => /[.](part|lock)/.test(file))).toEqual([]);
+  });
   it('restores the previous backup with revision protection and keeps the replaced config as backup', async () => {
-    const { config, root, base, token, call } = await fixture();
-    const post = (body: unknown) =>
-      fetch(`${base}/api/config/restore`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Origin: base,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
+    const { config, root, call, restore: post } = await fixture();
     const first = starter('https://example.org/v1', 'one', 'studio', 'none');
     const initial = await (await call('/api/state')).json();
     expect(initial.backup).toBeNull();
@@ -387,12 +564,16 @@ describe('local operator console', () => {
     const updated = await (await call('/api/config', { revision: saved.revision, config: second })).json();
     expect(updated.backup).toMatchObject({ path: `${config}.bak`, revision: saved.revision });
     // 陈旧修订号不会覆盖当前配置，也不会改动备份。
-    const stale = await post({ revision: saved.revision });
+    expect(updated.backup.history_days).toBe(30);
+    const stale = await post({ revision: saved.revision, backup_revision: updated.backup.revision });
     expect(stale.status).toBe(409);
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(second);
     expect(JSON.parse(await readFile(`${config}.bak`, 'utf8'))).toEqual(first);
     // 恢复后当前配置回到第一份，被替换的第二份保存为新的备份，可再次恢复。
-    const restoredResponse = await post({ revision: updated.revision });
+    const restoredResponse = await post({
+      revision: updated.revision,
+      backup_revision: updated.backup.revision,
+    });
     expect(restoredResponse.status).toBe(200);
     const restored = await restoredResponse.json();
     expect(restored.config).toEqual(first);
@@ -400,23 +581,31 @@ describe('local operator console', () => {
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(first);
     expect(JSON.parse(await readFile(`${config}.bak`, 'utf8'))).toEqual(second);
     expect(restored.backup).toMatchObject({ revision: updated.revision });
-    const again = await (await post({ revision: restored.revision })).json();
+    const again = await (
+      await post({
+        revision: restored.revision,
+        backup_revision: restored.backup.revision,
+        confirm_history: true,
+      })
+    ).json();
     expect(again.config).toEqual(second);
     expect(JSON.parse(await readFile(`${config}.bak`, 'utf8'))).toEqual(first);
     // 备份无效或缺失时拒绝恢复，当前配置保持不变；请求体格式错误也返回 400。
     await writeFile(`${config}.bak`, 'unrelated');
-    const broken = await post({ revision: again.revision });
+    expect((await (await call('/api/state')).json()).backup).toBeNull();
+    const invalid = { revision: again.revision, backup_revision: again.backup.revision };
+    const broken = await post(invalid);
     expect(broken.status).toBe(400);
     expect(await broken.json()).toEqual({ error: '备份文件不存在或不是有效的媒体配置。' });
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(second);
     await rm(`${config}.bak`);
-    expect((await post({ revision: again.revision })).status).toBe(400);
+    expect((await post(invalid)).status).toBe(400);
     expect((await post({ revision: 1 })).status).toBe(400);
     // 当前没有配置文件时，恢复会直接写入备份并移除 .bak。
     await writeFile(`${config}.bak`, JSON.stringify(first));
     await rm(config);
     const empty = await (await call('/api/state')).json();
-    const fromEmpty = await post({ revision: empty.revision });
+    const fromEmpty = await post({ revision: empty.revision, backup_revision: empty.backup.revision });
     expect(fromEmpty.status).toBe(200);
     expect((await fromEmpty.json()).backup).toBeNull();
     expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(first);
@@ -428,7 +617,11 @@ describe('local operator console', () => {
     expect(store.history(root, 10).total).toBe(1);
     await writeFile(`${config}.bak`, JSON.stringify({ ...first, history_days: 0 }));
     const current = await (await call('/api/state')).json();
-    const pruned = await post({ revision: current.revision });
+    const pruned = await post({
+      revision: current.revision,
+      backup_revision: current.backup.revision,
+      confirm_history: true,
+    });
     expect(pruned.status).toBe(200);
     expect(store.history(root, 10).total).toBe(0);
   });

@@ -5,16 +5,21 @@ import { alive, hash, readStore, TaskStore } from './store.js';
 export function taskSnapshot(config: string, root: string) {
   return listTasks(config, root, { limit: Number.MAX_SAFE_INTEGER }).items;
 }
-export function listTasks(config: string, root: string, args: Arguments) {
-  return readStore(config, (store) => readTasks(store, root, args));
+export function listTasks(config: string, root: string, args: Arguments, bindings?: ReadonlySet<string>) {
+  return readStore(config, (store) => readTasks(store, root, args, bindings));
 }
 type TaskStatus = NonNullable<Arguments['status']>;
 export type TaskFilter = TaskStatus | 'workflow' | 'all';
 
-function describeTask(row: Record<string, unknown>, status: string) {
+function describeTask(row: Record<string, unknown>, status: string, bindings?: ReadonlySet<string>) {
   return {
     task_id: String(row.task_id),
     status,
+    cancellable:
+      status === 'pending' &&
+      row.kind === 'poll' &&
+      typeof row.binding === 'string' &&
+      !!bindings?.has(row.binding),
     resume_with: row.workflow ? 'media_run_workflow' : 'media_get_task',
     kind: row.kind === 'content' ? 'poll' : row.kind ? String(row.kind) : null,
     ...(row.kind === 'content' ? { content_pending: true } : {}),
@@ -29,12 +34,15 @@ function taskQuery(store: TaskStore) {
   const info = store.hasTable('task_info');
   const flows = store.hasTable('flow_receipts');
   const retry = store.hasTable('task_retry');
+  const cancel = store.hasTable('task_cancel');
   return `SELECT r.code AS task_id,r.created,r.expires,r.pid,r.rowid AS position,
  ${flows ? 'EXISTS(SELECT 1 FROM flow_receipts f WHERE f.code=r.code)' : '0'} AS workflow,
  ${info ? 't.kind,t.progress,t.next_poll' : 'NULL AS kind,NULL AS progress,NULL AS next_poll'},
- ${retry ? 'd.until_ms' : 'NULL AS until_ms'}
+ ${retry ? 'd.until_ms' : 'NULL AS until_ms'},
+ ${cancel ? 'c.binding' : 'NULL AS binding'}
  FROM receipts r ${info ? 'LEFT JOIN task_info t ON t.code=r.code' : ''}
  ${retry ? 'LEFT JOIN task_retry d ON d.code=r.code' : ''}
+ ${cancel ? 'LEFT JOIN task_cancel c ON c.code=r.code' : ''}
  WHERE r.scope=? AND r.expires>? AND r.created<=?`;
 }
 
@@ -42,6 +50,7 @@ export function readTasks(
   store: TaskStore | undefined,
   root: string,
   { status, limit = 20, offset = 0 }: Arguments,
+  bindings?: ReadonlySet<string>,
   run?: string,
 ) {
   const now = Date.now();
@@ -58,7 +67,7 @@ export function readTasks(
     const state =
       row.pid && alive(Number(row.pid)) ? 'in_use' : row.kind === 'download' ? 'download' : 'pending';
     if (status && status !== state) continue;
-    if (total >= offset && items.length < limit) items.push(describeTask(row, state));
+    if (total >= offset && items.length < limit) items.push(describeTask(row, state, bindings));
     total++;
   }
   return { items, total, next_offset: offset + limit < total ? offset + limit : null };
@@ -71,6 +80,7 @@ export function taskPage(
   status: TaskFilter,
   offset: number,
   limit: number,
+  bindings?: ReadonlySet<string>,
 ) {
   const empty = { tasks: [], task_page: { total: 0, all_total: 0, pollable: 0, status, offset } };
   if (!store) return empty;
@@ -104,7 +114,7 @@ export function taskPage(
           )
           .all(...params, limit, offset);
   return {
-    tasks: rows.map((row) => describeTask(row, String(row.state))),
+    tasks: rows.map((row) => describeTask(row, String(row.state), bindings)),
     task_page: {
       total,
       all_total: Number(counts?.all_total ?? 0),

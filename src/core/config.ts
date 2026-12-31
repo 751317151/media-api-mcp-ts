@@ -18,6 +18,7 @@ import {
   validSize,
 } from './capabilities.js';
 import { fail, MiB, Problem, requireThat, SERVICE } from './errors.js';
+import { DEFAULT_HISTORY_DAYS, MAX_HISTORY_DAYS } from './limits.js';
 
 import { envPattern, pathModelPattern, route, validBase, validHeader, validName } from './routes.js';
 
@@ -228,7 +229,7 @@ const structure = z.strictObject({
     })
     .prefault({}),
   max_concurrency: z.int().min(1).max(32).default(4),
-  history_days: z.int().min(0).max(365).default(30),
+  history_days: z.int().min(0).max(MAX_HISTORY_DAYS).default(DEFAULT_HISTORY_DAYS),
 });
 export type Config = z.infer<typeof structure>;
 /** Preserve omitted defaults and original provider templates when editing a file. */

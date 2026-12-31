@@ -8,9 +8,11 @@ import { quoteOptions, testSubmission } from './console-image.js';
 import { createPreviews } from './console-preview.js';
 import {
   activity,
+  BackupConflict,
   Conflict,
   consoleInput,
   gallery,
+  HistoryConfirmation,
   LockBusy,
   restore,
   revision,
@@ -274,6 +276,7 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
                 action: z.enum(['push', 'pull']),
                 revision: z.string(),
                 force: z.boolean().optional(),
+                confirm_history: z.string().length(64).optional(),
               })
               .safeParse(await consoleInput(req, 2048));
             requireThat(parsed.success, 'WebDAV 请求格式无效。');
@@ -281,7 +284,7 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
               const webdav = await webdavPush(path, parsed.data.revision, !!parsed.data.force);
               return respond(200, { ...(await state(root, path, {})), webdav });
             }
-            const webdav = await webdavPull(path, parsed.data.revision);
+            const webdav = await webdavPull(path, parsed.data.revision, parsed.data.confirm_history);
             return respond(200, { ...(await state(root, path, {})), webdav });
           } finally {
             saving = false;
@@ -365,10 +368,24 @@ export function createHandler({ root, path, assets, expected, gateway, roots }: 
               `Configuration is being saved, or the previous save was interrupted. If no other process is writing, delete ${error.lockPath} and retry.`,
             ),
           });
+        else if (error instanceof HistoryConfirmation)
+          respond(409, {
+            error: error.message,
+            code: 'history_confirmation',
+            history_days: error.days,
+            confirmation: error.confirmation,
+          });
+        else if (error instanceof BackupConflict)
+          respond(409, { error: translate('备份已变化，请刷新后重试。') });
         else if (error instanceof Conflict)
           respond(409, { error: translate('配置已被其他进程修改，请刷新后重试。') });
-        else if (error instanceof Problem && error.code === 'webdav_conflict')
-          respond(409, { error: error.message, code: 'webdav_conflict' });
+        else if (error instanceof Problem && error.code === 'history_cleanup_failed')
+          respond(500, { error: error.message, code: error.code });
+        else if (
+          error instanceof Problem &&
+          (error.code === 'webdav_conflict' || error.code === 'history_confirmation_expired')
+        )
+          respond(409, { error: error.message, code: error.code });
         else respond(400, { error: safeError(error) });
       }
     });

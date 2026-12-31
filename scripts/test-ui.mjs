@@ -13,6 +13,7 @@ import { chromium } from 'playwright-core';
 import sharp from 'sharp';
 import { build } from 'vite';
 import { consoleServer } from '../dist/console.js';
+import { receiptRoutes } from '../dist/tasks/routes.js';
 import { TaskStore } from '../dist/tasks/store.js';
 import { checkPlayback } from './test-preview.mjs';
 import { confirmHelpers, createDavMock, findBrowser } from './ui-support.mjs';
@@ -288,6 +289,17 @@ try {
   await answerConfirm('删除接口');
   await page.getByText('已删除 runway', { exact: false }).waitFor();
   assert.deepEqual(Object.keys((await readConfig()).profiles), ['my_api']);
+  // 删除最后一个接口不会删除其他项目的历史，重建配置也要确认新的保留期。
+  const priorStore = new TaskStore(config);
+  try {
+    priorStore.record(
+      join(base, 'previous'),
+      { profile: 'my_api', action: 'image', count: 1, status: 'completed' },
+      16,
+    );
+  } finally {
+    priorStore.close();
+  }
   await button('删除接口').click();
   await answerConfirm('删除接口');
   await page.getByText('已删除 my_api', { exact: false }).waitFor();
@@ -317,6 +329,13 @@ try {
   assert.ok(!existsSync(config));
   await editor.fill(JSON.stringify(example));
   await button('校验并保存').click();
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /该配置下所有项目中超过 30 天/);
+  await answerConfirm('保存并确认清理', false);
+  assert.ok(!existsSync(config));
+  assert.deepEqual(JSON.parse(await editor.inputValue()), example);
+  await button('校验并保存').click();
+  await answerConfirm('保存并确认清理');
   await page.getByText('配置已保存。', { exact: false }).waitFor();
   await capture('config');
   await page.reload();
@@ -353,6 +372,7 @@ try {
   const external = { ...example, history_days: 45 };
   await writeFile(config, JSON.stringify(external));
   await button('校验并保存').click();
+  await answerConfirm('保存并确认清理');
   await page.getByRole('alert').filter({ hasText: '其他进程' }).waitFor();
   await button('刷新工作区').click();
   await page.getByText('草稿已保留', { exact: false }).waitFor();
@@ -362,6 +382,9 @@ try {
   assert.deepEqual(JSON.parse(await editor.inputValue()), external);
   await editor.fill(JSON.stringify(draft));
   await button('校验并保存').click();
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /从 45 天改为 8 天/);
+  await answerConfirm('保存并确认清理');
   await page.getByText('配置已保存。', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), external);
   // 备份恢复：把上一份备份换回当前配置，当前配置保存为新的 .bak，并可再次恢复。
@@ -375,13 +398,32 @@ try {
       }
     }, JSON.stringify(expected));
   await button('恢复上一份备份').click();
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /从 8 天改为 45 天/);
+  const oldBackup = await readFile(`${config}.bak`, 'utf8');
+  const switched = JSON.stringify({ ...external, history_days: 0 });
+  await writeFile(`${config}.bak`, switched);
+  await answerConfirm('恢复备份');
+  await page.getByRole('alert').filter({ hasText: '刷新后重试' }).waitFor();
+  assert.deepEqual(await readConfig(), draft);
+  assert.equal(await readFile(`${config}.bak`, 'utf8'), switched);
+  await writeFile(`${config}.bak`, oldBackup);
+  await button('恢复上一份备份').click();
   await answerConfirm('恢复备份');
   await waitEditorJson(external);
   await page.getByText('已从备份恢复配置。', { exact: true }).waitFor();
   assert.deepEqual(await readConfig(), external);
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), draft);
+  await button('表单配置').click();
   await button('恢复上一份备份').click();
-  await answerConfirm('恢复备份');
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /所有项目中超过 8 天/);
+  await answerConfirm('恢复并确认清理', false);
+  assert.deepEqual(await readConfig(), external);
+  await button('恢复上一份备份').click();
+  await answerConfirm('恢复并确认清理');
+  await page.getByText('已从备份恢复配置。', { exact: true }).waitFor();
+  await button('高级 JSON').click();
   await waitEditorJson(draft);
   assert.deepEqual(await readConfig(), draft);
   assert.deepEqual(JSON.parse(await readFile(`${config}.bak`, 'utf8')), external);
@@ -421,6 +463,15 @@ try {
   await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), draft);
   assert.equal(await editor.inputValue(), unsavedJson);
+  davState.text = switched;
+  davState.etag = '"ui-off"';
+  await button('从 WebDAV 拉取').click();
+  await confirmBox().getByRole('button', { name: '拉取', exact: true }).click();
+  await confirmBox().getByRole('button', { name: '拉取并确认清理' }).waitFor();
+  assert.match(await confirmBox().innerText(), /立即清除该配置下所有项目/);
+  await answerConfirm('拉取并确认清理', false);
+  assert.equal(await editor.inputValue(), unsavedJson);
+  assert.deepEqual(await readConfig(), draft);
   davState.text = JSON.stringify(remoteConfig);
   davState.etag = '"ui-remote-2"';
   await button('从 WebDAV 拉取').click();
@@ -1003,6 +1054,7 @@ try {
   const overrides = await readConfig();
   overrides.budget = { daily_usd: 2, monthly_usd: 20 };
   const bridge = overrides.profiles.form_bridge;
+  bridge.images.generate.poll.cancel = { method: 'POST', path: 'jobs/{id}/cancel' };
   bridge.images.generate.model_settings = [
     {
       model: 'alternative-a',
@@ -1023,6 +1075,7 @@ try {
   await writeFile(config, JSON.stringify(overrides));
   const store = new TaskStore(config);
   let workflowCode;
+  let cancellableCode;
   try {
     for (let i = 0; i < 11; i++)
       store.record(root, { profile: `history-${i}`, action: 'image', count: 1, status: 'completed' }, 30);
@@ -1031,12 +1084,13 @@ try {
         root,
         {
           value: 'local-only',
-          output: root,
+          output: join(root, overrides.output),
           action: 'image',
           profile: 'form_bridge',
           model: 'bridge-test',
           kind: i === 1 ? 'download' : 'poll',
-          endpoint: '',
+          ...receiptRoutes(bridge, bridge.images.generate.poll),
+          ...([1, 2, 10].includes(i) ? {} : { cancelEndpoint: undefined }),
           n: 1,
           covered: [],
           mapping: { url: '', base64: '' },
@@ -1047,6 +1101,8 @@ try {
       if (i === 0) {
         workflowCode = job.code;
         store.progress(job.code, 10, 42);
+      } else if (i === 10) {
+        cancellableCode = job.code;
       } else if (i === 2) {
         store.progress(job.code, 10, 65);
         job.entry.contentReady = true;
@@ -1087,7 +1143,33 @@ try {
   assert.equal(await field('音色').inputValue(), 'tenor');
   await field('音色').selectOption('alto');
   await capture('model-settings');
+  await button('能力总览').click();
+  let jobPhase = 'recoverable';
+  let localChecks = 0;
+  const workerStatus = async (route) => {
+    localChecks++;
+    assert.equal(route.request().postDataJSON().request_id, requestId);
+    const pending = jobPhase === 'recoverable';
+    await route.fulfill({
+      json: {
+        phase: jobPhase,
+        next_action: pending ? 'check_receipts' : 'none',
+        receipts: pending
+          ? [
+              {
+                task_id: cancellableCode,
+                status: 'pending',
+                resume_with: 'media_get_task',
+                expires: Date.now() + 3600000,
+              },
+            ]
+          : [],
+      },
+    });
+  };
+  await page.route('**/api/submission', workerStatus);
   await button('任务与用量').click();
+  await running.getByText('可恢复', { exact: true }).waitFor();
   await page.getByRole('heading', { name: '共享预算' }).waitFor();
   const receipts = page.getByRole('list', { name: '待恢复任务' });
   const taskRows = receipts.getByRole('listitem');
@@ -1111,12 +1193,28 @@ try {
   await historyPage.getByText('history-10', { exact: true }).waitFor();
   await taskPage.getByRole('button', { name: '上一页' }).click();
   await taskLoaded();
-  await field('筛选任务').selectOption('in_use');
-  await page.getByText('没有符合筛选条件的任务。').waitFor();
+  const holder = new TaskStore(config);
+  try {
+    await holder.claim(root, cancellableCode);
+    await field('筛选任务').selectOption('in_use');
+    await taskLoaded();
+    assert.equal(await taskRows.count(), 1);
+    assert.equal(await receipts.getByRole('button', { name: '取消任务' }).count(), 0);
+  } finally {
+    holder.close();
+  }
   await field('筛选任务').selectOption('download');
   await taskLoaded();
   assert.equal(await taskRows.count(), 1);
   assert.match(await receipts.innerText(), /media_get_task/);
+  assert.equal(await receipts.getByRole('button', { name: '取消任务' }).count(), 0);
+  jobPhase = 'completed';
+  await running.getByText('已保存', { exact: true }).waitFor({ timeout: 12000 });
+  assert.ok(localChecks >= 2);
+  assert.ok(!(await running.innerText()).includes(cancellableCode));
+  assert.equal(await field('筛选任务').inputValue(), 'download');
+  await field('筛选任务').selectOption('in_use');
+  await page.getByText('没有符合筛选条件的任务。').waitFor();
   await field('筛选任务').selectOption('workflow');
   await taskLoaded();
   assert.equal(await taskRows.count(), 1);
@@ -1131,12 +1229,18 @@ try {
   assert.equal(await taskRows.count(), 10);
   assert.match(await receipts.innerText(), /已生成，待取件/);
   assert.doesNotMatch(await receipts.innerText(), /65%/);
+  assert.equal(await receipts.getByRole('button', { name: '取消任务' }).count(), 1);
+  assert.equal(await taskRows.filter({ hasText: '待取件' }).getByRole('button').count(), 0);
   await field('筛选任务').selectOption('all');
   await taskLoaded();
+  jobPhase = 'recoverable';
+  await running.getByRole('button', { name: '查询本地状态' }).click();
+  await running.getByText('可恢复', { exact: true }).waitFor();
   // 取消任务按钮：二次确认、返回以及请求体校验（接口由路由桩返回，不触发真实请求）。
   let cancelledTask;
   await page.route('**/api/cancel', async (route) => {
     cancelledTask = route.request().postDataJSON();
+    jobPhase = 'cancelled';
     await route.fulfill({ json: { status: 'cancelled' } });
   });
   const firstTask = taskRows.first();
@@ -1147,7 +1251,10 @@ try {
   await firstTask.getByRole('button', { name: '取消任务' }).click();
   await firstTask.getByRole('button', { name: '确认取消' }).click();
   await page.getByText('已发送取消请求，请核对任务状态和服务商账单。').waitFor();
-  assert.match(cancelledTask.task_id, /^[a-f0-9]{32}$/);
+  assert.equal(cancelledTask.task_id, cancellableCode);
+  await running.getByText('已取消', { exact: true }).waitFor({ timeout: 2500 });
+  assert.ok(!(await running.innerText()).includes(cancellableCode));
+  await page.unroute('**/api/submission', workerStatus);
   await page.unroute('**/api/cancel');
   await page.setViewportSize({ width: 1290, height: 900 });
   await capture('budget');
@@ -1158,6 +1265,14 @@ try {
   await button('表单配置').click();
   await button('系统设置').click();
   assert.equal(await field('每日上限（美元）').inputValue(), '2');
+  assert.equal(await field('提交历史保留天数').inputValue(), '31');
+  await field('提交历史保留天数').fill('0');
+  await button('保存设置').click();
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /立即清除该配置下所有项目/);
+  await answerConfirm('保存并确认清理', false);
+  assert.deepEqual(await readConfig(), overrides);
+  await field('提交历史保留天数').fill('7');
   await field('单次上限（美元）').fill('0.075');
   await field('单次最多生成图片').fill('2');
   await capture('settings');
@@ -1165,7 +1280,11 @@ try {
   await capture('settings-mobile');
   await page.setViewportSize({ width: 1290, height: 900 });
   await button('保存设置').click();
+  await confirmBox().waitFor();
+  assert.match(await confirmBox().innerText(), /从 31 天改为 7 天/);
+  await answerConfirm('保存并确认清理');
   await page.getByText('系统设置已保存。', { exact: true }).waitFor();
+  overrides.history_days = 7;
   overrides.budget.per_request_usd = 0.075;
   overrides.budget.max_count = 2;
   await button('编辑 form_bridge').click();

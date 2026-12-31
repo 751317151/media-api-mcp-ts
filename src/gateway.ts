@@ -9,6 +9,7 @@ import type { FileInput } from './providers/adapter.js';
 import { listTasks, readTags, setTags, setTagsBatch } from './tasks/directory.js';
 import { LimitError, usageReport } from './tasks/limits.js';
 import { historyWithAssets, provenance } from './tasks/provenance.js';
+import { cancelBindings } from './tasks/routes.js';
 import { Runner, validateRequest } from './tasks/runner.js';
 import { discover, Session, status } from './tasks/session.js';
 import { readStore } from './tasks/store.js';
@@ -136,19 +137,26 @@ export class Gateway {
     const cfg = await loadConfig(config);
     const root = await workspace(undefined, ctx);
     const signal = ctx.signal ?? new AbortController().signal;
-    const release = await this.acquire(cfg.max_concurrency, signal);
-    try {
-      const assets = [...new Set(ids)];
-      for (const id of assets) {
-        signal.throwIfAborted();
+    const assets = [...new Set(ids)];
+    // 完整校验会解码图片。每批最多同时处理两项，且与其他请求共用并发额度。
+    const width = Math.min(2, cfg.max_concurrency);
+    const validate = async (id: string) => {
+      const release = await this.acquire(cfg.max_concurrency, signal);
+      try {
         await getAsset(root, cfg, id, false);
+      } finally {
+        release();
       }
+    };
+    for (let start = 0; start < assets.length; start += width) {
       signal.throwIfAborted();
-      const saved = setTagsBatch(config, root, assets, tags);
-      return assets.map((asset_id) => ({ asset_id, tags: saved }));
-    } finally {
-      release();
+      const batch = await Promise.allSettled(assets.slice(start, start + width).map(validate));
+      const failed = batch.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
     }
+    signal.throwIfAborted();
+    const saved = setTagsBatch(config, root, assets, tags);
+    return assets.map((asset_id) => ({ asset_id, tags: saved }));
   }
   async call(name: string, input: unknown, ctx: Context = {}, upload?: Upload): Promise<CallToolResult> {
     const trace = new Trace();
@@ -188,7 +196,7 @@ export class Gateway {
           })),
         );
       const root = await workspace(args.project_dir, ctx);
-      if (tool === 'media_list_tasks') return local(listTasks(config, root, args));
+      if (tool === 'media_list_tasks') return local(listTasks(config, root, args, cancelBindings(cfg)));
       if (tool === 'media_history') return local(await historyWithAssets(config, root, cfg, args.limit));
       const signal = ctx.signal ?? new AbortController().signal;
       let action = generationTools[tool];

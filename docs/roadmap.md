@@ -2,9 +2,29 @@
 
 以 AI 通过 MCP 完成媒体生产为主，控制台负责配置、测试和运维。保留 TypeScript 实现和现有工具兼容性。当前包版本为 `0.2.0`。下方版本号是规划分组，勾选表示对应范围已验收，发布以实际发布记录为准。
 
-## 2026-12-30 · 本轮三批功能已通过本地验收
+## 2026-12-31 · 配置恢复、任务状态与验收
 
-最新 Windows 验收通过 16 个测试文件、321 个用例，行覆盖率 95.04%。19 个 MCP 工具自检、配置 Schema 一致性、独立安装、桌面和移动端 UI 回归、`git diff --check` 均通过。仅使用本地模拟服务。下方远端 CI 和真实接口记录仅适用于其标明的历史提交。当前改动未推送，未迁移真实配置，未发布。
+本轮基于已推送到 `origin/main` 的 `3dd58de`。此前 `c5abdba` 增加 WebDAV 同步、控制台交互和用量统计，`4fd791b` 改进预览授权、同步冲突检查、任务分页和用量汇总，`3dd58de` 固定浏览器回归的初始语言。
+
+- [x] 表单与高级 JSON 只展示有效备份。`POST /api/config/restore` 同时要求 `revision` 与 `backup_revision`。在配置写锁内复核，检测到文件变化时停止。发布失败时尝试还原备份，保留检测到的外部修改。
+- [x] 保存、恢复和 WebDAV 拉取在可能清理提交历史时提示影响范围，覆盖移除最后一个接口后重新建配置的情形。确认后立即清理该配置下所有项目的过期历史与素材关联。配置备份无法撤销历史清理。WebDAV 确认值核对本地路径和两端内容，CLI 支持 `webdav pull --confirm-history <token>`。两端任一份变化都会使旧确认失效。若配置已保存但清理失败，检查数据库后可刷新控制台重试清理。
+- [x] `media_list_tasks`、`media_status` 的提交回执和控制台共用 `cancellable`。仅当未占用、处于生成轮询阶段且原取消能力与当前输出目录和接口路径匹配时才显示入口。只读列表不解开回执，旧回执正常领取后补齐标记。即使轮询直接返回的结果缺失或不全，生成完成后也只能用原回执补取，不能取消。
+- [x] “最近一次测试”在等待时每秒查本地状态，有可恢复回执时每 5 秒查一次。切换页面或隐藏标签时暂停，重新可见时复查，终态停止。取消后同步刷新列表和最近一次测试，不重发生成或取消请求。
+- [x] 增加恢复、确认弹窗、费用预览、取消按钮、提交状态和本地请求的组件或 DOM 测试。修复 Windows 短路径下 DOM 测试文件无法加载的问题。四项覆盖率门槛保持 90%。
+- [x] 批量标签最多 120 项，每批最多并行校验两项，遵守 `max_concurrency`。校验通过后统一提交 SQLite 事务，验证取消、无效素材和事务回滚。
+- [x] Verify MCP 工作流固定 checkout、setup-node 和 cache 的完整提交号。推送和拉取请求默认走三平台矩阵，手动运行可选择 `macos-latest`、`macos-15` 或 `macos-26-intel`。
+
+**本地 Windows 验收**在工作区和独立临时目录各完成一次。临时目录仅复制项目源文件、配置、脚本与文档，执行 `npm ci` 和 `npm ls --depth=0` 后重新构建。
+
+- `npm run check` 通过类型检查、静态检查、生产构建、配置 Schema 一致性和 20 个 MCP 工具离线自检。28 个测试文件共 453 个用例全部通过。两次覆盖率一致，语句 96.49%，分支 93.08%，函数 95.23%，行 98.02%。
+- `npm run test:package` 通过独立安装、CLI、stdio、6 个预设和控制台资源验证。`npm run test:ui` 通过桌面及窄屏浏览器回归。测试仅使用临时配置、合成数据和本地模拟服务。
+- 工作区 `git diff --check` 通过，已核对本轮修改文档中的 43 个本地链接。
+
+**历史 CI 记录**对应 [`3dd58de` 的 Verify MCP 运行](https://github.com/751317151/media-api-mcp-ts/actions/runs/52810554389)。Windows 和 Ubuntu 通过，macOS 因托管执行器容量不足未启动。后续提交的三平台结果以对应的 [Verify MCP 运行记录](https://github.com/751317151/media-api-mcp-ts/actions/workflows/test.yml) 为准。真实配置迁移与正式发布仍需单独授权。
+
+## 2026-12-30 · 三批功能历史验收
+
+`51acf93` 已推送。该阶段 Windows 验收通过 16 个测试文件、321 个用例，行覆盖率 95.04%。当时的 19 个 MCP 工具自检、配置 Schema 一致性、独立安装、桌面和移动端 UI 回归、`git diff --check` 均通过。该阶段自动化验收仅使用本地模拟服务。
 
 梦马实测的两次生成分别耗时 48.95 秒和 90.48 秒。图生图在开始后约 86 秒才收到响应头。两次均成功，样本各一次，无法据此推算常规延迟或扣费金额。本轮先解决等待期间看不到请求、断线后容易重复提交的问题。
 
@@ -57,7 +77,7 @@ Windows 本地全量检查通过 291 个测试，行覆盖率 95.03%，19 个 MC
 
 暂缓独立生成守护进程、自动切换服务商、账单同步和新服务商扩展。每批独立验收，不自动升级包版本或发布。
 
-## 上轮验收记录
+## 历史验收记录 · `f8cfce2`
 
 以下结果对应提交 `f8cfce2`。代码或服务商配置变更后，应按变更范围重新验证。
 
@@ -109,9 +129,9 @@ Windows 本地全量检查通过 291 个测试，行覆盖率 95.03%，19 个 MC
 - [x] 批量任务与多步工作流。按顺序传递素材，恢复只查询已有回执并执行未完成步骤，明确失败或提交结果不明时停止，执行前展示预算，跨服务商发送原图需授权。
 - [x] 工作流支持 recover_only 仅取回已提交结果，跨进程自检验证暂停、重复恢复和继续执行。计划区分全部费用与剩余估价。即使额度用完仍可取回已提交结果，每次新提交前在同一事务中核对剩余估价和共享用量。
 - [x] 在独立临时目录验证原 Python 项目的 basic.json 和 profiles.json 两份示例，核对导入内容、源文件保持不变及拒绝覆盖。
-- [x] npm 安装与客户端注册指引、双语文档、独立临时目录安装、自检、预设导入导出和 19 个工具的发现检查。
+- [x] npm 安装与客户端注册指引、双语文档、独立临时目录安装、自检和预设导入导出。原有 19 个工具，新增 `media_usage` 后共 20 个。
 - [x] 核实 `f8cfce2` 在远端 Windows、Linux、macOS 的 CI 结果。
-- [x] 真实验证梦马文生图、素材复用和图生图，范围见上轮验收记录。
+- [x] 真实验证梦马文生图、素材复用和图生图，范围见 `f8cfce2` 的历史验收记录。
 - [ ] 经单独授权，在隔离目录验证真实用户配置迁移，核对源文件不变、导入结果和拒绝覆盖。
 - [ ] 发布前单独确认版本与发布权限。
 
@@ -177,7 +197,7 @@ Windows 本地全量检查通过 291 个测试，行覆盖率 95.03%，19 个 MC
 
 ## 2026-12-30 推荐项 1–11 与 WebDAV 配置同步
 
-- [x] 轻量状态轮询：新增 `GET /api/activity`，仅返回修订号、任务回执、待处理数量与用量摘要，不解析配置、不发现模型、不返回工作区路径；任务页自动刷新改走该接口，首次加载失败时仍走完整刷新。
+- [x] 轻量状态轮询使用 `GET /api/activity` 返回修订号、分页回执、提交历史、活动请求和用量摘要。每次重读文件并按修订号缓存保留天数、预算和取消能力匹配标记，仅在缓存未命中时解析配置。该接口不发现模型，不返回工作区路径。首次加载失败时仍走完整刷新。
 - [x] 素材库服务端筛选分页：`GET /api/files` 支持 `query`、`kind`、`tag`、`sort`、`offset`、`limit`，返回匹配总数与是否还有更多；控制台按批加载 120 项并提供「加载更多」，筛选或排序变化时重置分页。
 - [x] 配置备份恢复入口：表单页底部新增恢复上一份备份按钮，展示备份时间与大小，沿用修订号保护与二次确认，恢复前把当前配置换存为新的 `.bak`。
 - [x] 确认弹窗统一：`ConfirmDialog` 打开后默认聚焦「取消」，点击遮罩可关闭，补充 `aria-describedby` 与危险操作样式；表单页与高级 JSON 的恢复、切换、删除、覆盖等操作全部复用。
@@ -185,11 +205,11 @@ Windows 本地全量检查通过 291 个测试，行覆盖率 95.03%，19 个 MC
 - [x] 发布元数据：新增 MIT `LICENSE` 与 `CHANGELOG.md`，`package.json` 增加 `license` 与 `keywords`，发布包允许并校验 `LICENSE` 与 `CHANGELOG.md`。
 - [x] CI 三平台 UI：GitHub Actions 在 Windows、Linux、macOS 均运行 `npm run test:ui`（Linux 安装 Chromium 依赖）。
 - [x] 可维护性：`src/console-state.ts` 的配置写入统一为 `withConfigLock`、`stageConfig`、`publishConfig`、`pruneHistory`、`replaceConfig`；UI 测试脚本拆出 `scripts/ui-support.mjs`（浏览器查找、确认弹窗助手、模拟 WebDAV 服务）。
-- [x] WebDAV 配置同步：新增 `src/core/webdav.ts`，从 `MEDIA_API_WEBDAV_URL`、`MEDIA_API_WEBDAV_USER`、`MEDIA_API_WEBDAV_PASSWORD`、`MEDIA_API_WEBDAV_PATH` 读取设置；HEAD 获取 ETag（405/501 回退 GET），PUT 使用 `If-Match` 或 `If-None-Match: *`，冲突返回 412 并映射为 `webdav_conflict`；同步记录写入 `${configPath}.webdav.json`（仅本机可读）。新增 `GET/POST /api/webdav`、CLI `webdav status|push|pull [--force]` 以及配置页的上传、拉取、冲突强制上传与状态刷新；拉取前保留本地 `.bak`，请求拒绝重定向并设置 15 秒超时，远端不可达时状态接口返回 `error` 而不抛错。
-- [x] 批量标签：新增 `POST /api/tags/batch`（去重、校验标签与素材、单次最多 100 项），素材库支持勾选、全选当前页、应用标签与清除标签。
+- [x] WebDAV 配置同步：新增 `src/core/webdav.ts`，从 `MEDIA_API_WEBDAV_URL`、`MEDIA_API_WEBDAV_USER`、`MEDIA_API_WEBDAV_PASSWORD`、`MEDIA_API_WEBDAV_PATH` 读取设置；HEAD 获取 ETag（405/501 回退 GET），PUT 使用 `If-Match` 或 `If-None-Match: *`，冲突返回 412 并映射为 `webdav_conflict`；同步记录写入 `${configPath}.webdav.json`（仅本机可读）。新增 `GET/POST /api/webdav`、CLI `webdav status`、`webdav push [--force]`、`webdav pull` 以及配置页的上传、拉取、冲突强制上传与状态刷新；拉取前保留本地 `.bak`，请求拒绝重定向并设置 15 秒超时，远端不可达时状态接口返回 `error` 而不抛错。
+- [x] 批量标签使用 `POST /api/tags/batch`，去重并校验标签与素材，单次最多 120 项。素材库支持勾选、全选当前页、应用标签与清除标签。
 - [x] 用量可视化：`usageReport` 返回最近 7 个 UTC 自然日的 `daily` 用量，`media_usage` 与控制台同步展示；任务与用量页新增按接口进度条与 7 天柱状图。
 - [x] 文档同步：README 中英文更新控制台说明、WebDAV 章节与 `media_usage` 字段；`CHANGELOG.md` 记录未发布变更。
-- [x] Windows 本地 `npm run check`（22 个测试文件、372 个用例，行覆盖率 97.74%，20 个工具自检通过）、`npm run test:package`、`npm run test:ui` 通过；仅使用本地模拟服务，未调用真实接口，未推送或发布。
+- [x] 该阶段 Windows 本地 `npm run check`（22 个测试文件、372 个用例，行覆盖率 97.74%，20 个工具自检通过）、`npm run test:package`、`npm run test:ui` 通过。仅使用本地模拟服务，成果已随 `c5abdba` 推送。
 
 ## 验收约定
 

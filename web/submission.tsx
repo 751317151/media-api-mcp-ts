@@ -49,7 +49,74 @@ type Status = {
 };
 const seconds = (ms: number) => tr('{} 秒', Math.floor(ms / 1000));
 
-export function useSubmission(data: State | undefined, visible: boolean) {
+export function watchSubmission(
+  id: string,
+  pending: boolean,
+  setStatus: (status: Status) => void,
+  setError: (failed: boolean) => void,
+) {
+  let timer: number | undefined;
+  let controller: AbortController | undefined;
+  let misses = 0;
+  function stop() {
+    window.clearTimeout(timer);
+    controller?.abort();
+  }
+  // A reload can race the initial reservation. Never replay the generation POST.
+  function retry() {
+    const delay = localRetryDelays[misses];
+    if (delay === undefined) return;
+    timer = window.setTimeout(check, delay);
+    misses++;
+  }
+  function resume() {
+    misses = 0;
+    void check();
+  }
+  async function check() {
+    stop();
+    if (document.hidden) return;
+    controller = new AbortController();
+    const { signal } = controller;
+    try {
+      const response = await request('/api/submission', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request_id: id }),
+        signal,
+      });
+      const next: Status = await response.json();
+      if (signal.aborted) return;
+      setError(false);
+      const preparing = pending && next.phase === 'unknown';
+      setStatus(preparing ? { phase: 'preparing' } : next);
+      if (next.phase === 'unknown' && !preparing) return retry();
+      misses = 0;
+      if (preparing || next.next_action === 'wait') timer = window.setTimeout(check, 1000);
+      // 后台 worker 可能在当前页、筛选结果之外取走回执。只复查本地状态，不重发生成请求。
+      else if (next.next_action === 'check_receipts') timer = window.setTimeout(check, 5000);
+      else dispose();
+    } catch {
+      if (signal.aborted) return;
+      setError(true);
+      retry();
+    }
+  }
+  function dispose() {
+    stop();
+    document.removeEventListener('visibilitychange', resume);
+    window.removeEventListener('online', resume);
+  }
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('online', resume);
+  resume();
+  return dispose;
+}
+
+export function useSubmission(
+  data: Pick<State, 'request_scope' | 'revision' | 'active_requests'> | undefined,
+  visible: boolean,
+) {
   const key = data?.request_scope ? `media-test-${data.request_scope}` : '';
   const [latest, setLatest] = useState<{ key: string; id: string; pending: boolean }>();
   const [status, setStatus] = useState<Status>();
@@ -57,69 +124,25 @@ export function useSubmission(data: State | undefined, visible: boolean) {
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((n) => n + 1);
   useEffect(() => {
-    if (!key) return;
     setStatus(undefined);
-    setLatest({ key, id: sessionStorage.getItem(key) ?? '', pending: false });
+    setError(false);
+    let id = '';
+    try {
+      if (key) id = sessionStorage.getItem(key) ?? '';
+    } catch {
+      // 禁用会话存储时仍允许查看任务，但无法跟踪的测试不能提交。
+    }
+    setLatest({ key, id, pending: false });
   }, [key]);
   const id = latest?.key === key ? latest.id : '';
   const pending = latest?.pending;
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh on demand or a config change, not each workspace poll.
   useEffect(() => {
     if (!visible || !id) return;
-    let timer: number | undefined;
-    let controller: AbortController | undefined;
-    let misses = 0;
-    function stop() {
-      window.clearTimeout(timer);
-      controller?.abort();
-    }
-    // A reload can race the initial reservation. Never replay the generation POST.
-    function retry() {
-      const delay = localRetryDelays[misses];
-      if (delay === undefined) return;
-      timer = window.setTimeout(check, delay);
-      misses++;
-    }
-    function resume() {
-      misses = 0;
-      void check();
-    }
-    async function check() {
-      stop();
-      if (document.hidden) return;
-      controller = new AbortController();
-      const { signal } = controller;
-      try {
-        const response = await request('/api/submission', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request_id: id }),
-          signal,
-        });
-        const next: Status = await response.json();
-        if (signal.aborted) return;
-        setError(false);
-        const preparing = pending && next.phase === 'unknown';
-        setStatus(preparing ? { phase: 'preparing' } : next);
-        if (next.phase === 'unknown' && !preparing) return retry();
-        misses = 0;
-        if (preparing || next.next_action === 'wait') timer = window.setTimeout(check, 1000);
-      } catch {
-        if (signal.aborted) return;
-        setError(true);
-        retry();
-      }
-    }
-    resume();
-    document.addEventListener('visibilitychange', resume);
-    window.addEventListener('online', resume);
-    return () => {
-      stop();
-      document.removeEventListener('visibilitychange', resume);
-      window.removeEventListener('online', resume);
-    };
+    return watchSubmission(id, !!pending, setStatus, setError);
   }, [id, pending, visible, revision, data?.revision]);
   function start(id: string) {
+    if (!key) return false;
     try {
       sessionStorage.setItem(key, id);
     } catch {
@@ -132,7 +155,11 @@ export function useSubmission(data: State | undefined, visible: boolean) {
   }
   function finish(id: string, rejected = false) {
     if (rejected) {
-      sessionStorage.removeItem(key);
+      try {
+        sessionStorage.removeItem(key);
+      } catch {
+        // 请求被拒绝后，存储异常不应妨碍清理当前页面状态。
+      }
       setStatus({ phase: 'not_submitted' });
     }
     setLatest({ key, id: rejected ? '' : id, pending: false });

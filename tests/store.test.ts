@@ -57,28 +57,32 @@ describe('protected recovery records and task history', () => {
     const reader = setup(config, true);
     expect(reader.history(root, 10).total).toBe(1);
   });
-  it('repairs old pickup metadata from the protected receipt without losing its deadline', async () => {
-    const { root, config } = await sandbox();
-    const store = setup(config);
-    const due = Date.now() + 20000;
-    const legacy = await store.begin(
-      root,
-      { ...entry(root), contentReady: true },
-      3600,
-      undefined,
-      undefined,
-      undefined,
-      due,
-    );
-    store.progress(legacy.code, 90, 51);
-    store.release(legacy);
-    const next = setup(config);
-    await next.claim(root, legacy.code);
-    expect(
-      next.db.prepare('SELECT kind,next_poll,progress FROM task_info WHERE code=?').get(legacy.code),
-    ).toMatchObject({ kind: 'content', next_poll: null, progress: null });
-    expect(next.retryAt(legacy.code, true)).toBe(due);
-  });
+  it.each([{ contentReady: true }, { covered: ['0'] }])(
+    'repairs old pickup metadata from %j without losing its deadline',
+    async (saved) => {
+      const { root, config } = await sandbox();
+      const store = setup(config);
+      const due = Date.now() + 20000;
+      const legacy = await store.begin(
+        root,
+        { ...entry(root), ...saved },
+        3600,
+        undefined,
+        undefined,
+        undefined,
+        due,
+      );
+      store.progress(legacy.code, 90, 51);
+      store.release(legacy);
+      const next = setup(config);
+      const claim = await next.claim(root, legacy.code, undefined, true);
+      expect(claim.entry.contentReady).toBe(true);
+      expect(
+        next.db.prepare('SELECT kind,next_poll,progress FROM task_info WHERE code=?').get(legacy.code),
+      ).toMatchObject({ kind: 'content', next_poll: null, progress: null });
+      expect(next.retryAt(legacy.code, true)).toBe(due);
+    },
+  );
   it('rolls back the pickup stage if the public task update fails', async () => {
     const { root, config } = await sandbox();
     const store = setup(config);

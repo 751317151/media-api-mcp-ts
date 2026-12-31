@@ -1392,6 +1392,49 @@ describe('submission and delivery', () => {
 });
 
 describe('ordered workflows', () => {
+  it('recovers incomplete inline output after a restart without cancelling or resubmitting the workflow', async () => {
+    const { call, ctx, push, standard, calls } = await fixture();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const args = {
+      workflow_id: 'inline-pickup',
+      steps: [{ tool: 'media_generate_image', arguments: { profile: 'queue', prompt: 'test' } }],
+    };
+    const plan = async () => (await call('media_plan_workflow', args)).structuredContent;
+    const plan_id = (await plan())?.plan_id;
+    const run = async (recover_only = true) =>
+      (await new Gateway().call('media_run_workflow', { ...args, plan_id, recover_only }, ctx))
+        .structuredContent;
+    push(
+      { id: 'inline' },
+      { status: 'running', progress: 72 },
+      { status: 'completed', data: [] },
+      { status: 'completed', ...standard },
+    );
+    const task_id = (await run(false))?.task_id;
+    clock.mockReturnValue(now + 1000);
+    expect(await run()).toMatchObject({ task_id, progress: 72 });
+    clock.mockReturnValue(now + 2000);
+    const missing = await run();
+    expect(missing).toMatchObject({
+      status: 'failed',
+      submitted: false,
+      task_id,
+      content_pending: true,
+      next_action: 'resume_workflow',
+    });
+    expect(missing?.progress).toBeUndefined();
+    expect((await call('media_list_tasks')).structuredContent?.items).toMatchObject([
+      { task_id, cancellable: false, content_pending: true, resume_with: 'media_run_workflow' },
+    ]);
+    expect((await call('media_cancel_task', { task_id })).isError).toBe(true);
+    expect((await call('media_get_task', { task_id })).isError).toBe(true);
+    expect(await plan()).toMatchObject({ task_id, content_pending: true, resume_status: 'pending' });
+    expect(calls).toHaveLength(3);
+    expect(await run()).toMatchObject({ status: 'completed', submitted: false });
+    expect((await plan())?.content_pending).toBeUndefined();
+    expect(calls.map((entry) => entry.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
+  });
   it('clears generation progress during pickup and never replays completed steps', async () => {
     const { call, ctx, push, responses, binary, calls } = await fixture();
     const now = Date.now();
@@ -3130,6 +3173,29 @@ describe('long tasks', () => {
       },
     );
   });
+  it('keeps task and submission cancellation flags aligned with recovery after output changes', async () => {
+    const { cfg, config, call, generate, push, save, calls } = await fixture();
+    const request_id = 'cancellation-route';
+    push({ id: 'private-job' }, { cancelled: true });
+    const task_id = (await generate({ profile: 'queue', wait: false, request_id })).structuredContent
+      ?.task_id;
+    const check = async (cancellable: boolean) => {
+      const expected = [{ task_id, cancellable }];
+      expect((await call('media_list_tasks')).structuredContent?.items).toMatchObject(expected);
+      expect((await call('media_status', { request_id })).structuredContent?.submission).toMatchObject({
+        receipts: expected,
+      });
+    };
+    await check(true);
+    await writeFile(config, JSON.stringify({ ...cfg, output: 'changed/images' }));
+    await check(false);
+    expect((await call('media_cancel_task', { task_id })).isError).toBe(true);
+    expect(calls).toHaveLength(1);
+    await save();
+    await check(true);
+    expect((await call('media_cancel_task', { task_id })).structuredContent?.status).toBe('cancelled');
+    expect(calls).toHaveLength(2);
+  });
   it('handles image-to-video, cancellation and unsupported cancellation', async () => {
     const { root, call, png, push, calls, cfg, save, generate } = await fixture();
     await writeFile(join(root, 'image.png'), png);
@@ -3162,6 +3228,11 @@ describe('long tasks', () => {
     expect(first.isError).toBe(true);
     expect(first.structuredContent?.files).toHaveLength(1);
     expect(first.structuredContent?.receipts).toEqual([receipt]);
+    expect((await call('media_list_tasks')).structuredContent?.items).toMatchObject([
+      { task_id: receipt, cancellable: false, content_pending: true, progress: null },
+    ]);
+    expect((await call('media_cancel_task', { task_id: receipt })).isError).toBe(true);
+    expect(calls).toHaveLength(2);
     const op = cfg.profiles.queue.images.generate;
     op.poll.path = 'new/{id}';
     await save();
@@ -3181,6 +3252,57 @@ describe('long tasks', () => {
       receipts: [],
     });
     expect(calls.map((r) => r.method)).toEqual(['POST', 'GET', 'GET']);
+  });
+  it('keeps completed inline results recoverable but not cancellable when the first response has no files', async () => {
+    const { generate, push, standard, call, ctx, calls } = await fixture();
+    push({ id: 'inline' }, { status: 'completed', data: [] }, { status: 'completed', ...standard });
+    const task_id = (await generate({ profile: 'queue', wait: false })).structuredContent?.task_id;
+    expect((await call('media_get_task', { task_id })).isError).toBe(true);
+    const restarted = new Gateway();
+    expect((await restarted.call('media_list_tasks', {}, ctx)).structuredContent?.items).toMatchObject([
+      { task_id, kind: 'poll', content_pending: true, cancellable: false, next_poll_at: null },
+    ]);
+    expect((await restarted.call('media_cancel_task', { task_id }, ctx)).isError).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect((await restarted.call('media_get_task', { task_id }, ctx)).structuredContent).toMatchObject({
+      status: 'completed',
+      receipts: [],
+      submitted: false,
+    });
+    expect(calls.map((entry) => entry.method)).toEqual(['POST', 'GET', 'GET']);
+  });
+  it('retains pickup status and the retry deadline if an inline result temporarily goes back to running', async () => {
+    const { generate, call, calls, push, standard } = await fixture();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const request_id = 'inline-retry-wait';
+    push(
+      { id: 'inline' },
+      { status: 'completed', data: [] },
+      { status: 'running', progress: 40 },
+      { status: 'completed', ...standard },
+    );
+    const task_id = (await generate({ profile: 'queue', wait: false, request_id })).structuredContent
+      ?.task_id;
+    const get = () => call('media_get_task', { task_id });
+    expect((await get()).isError).toBe(true);
+    expect((await get()).structuredContent).toMatchObject({
+      status: 'pending',
+      content_pending: true,
+      poll_after_seconds: 1,
+    });
+    expect((await call('media_status', { request_id })).structuredContent?.submission).toMatchObject({
+      receipts: [
+        { task_id, progress: null, next_poll_at: now + 1000, cancellable: false, content_pending: true },
+      ],
+    });
+    clock.mockReturnValue(now + 999);
+    expect((await get()).structuredContent).toMatchObject({ status: 'pending', content_pending: true });
+    expect((await call('media_cancel_task', { task_id })).isError).toBe(true);
+    expect(calls).toHaveLength(3);
+    clock.mockReturnValue(now + 1000);
+    expect((await get()).structuredContent).toMatchObject({ status: 'completed', receipts: [] });
+    expect(calls.map((entry) => entry.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
   });
   it('recovers on missing state; terminal failures retire the receipt', async () => {
     const { generate, push, call, calls } = await fixture();

@@ -20,6 +20,7 @@ import { locale, setLocale, subscribe, tr } from './i18n.js';
 import type { Reference } from './image-studio.js';
 import { Library } from './library.js';
 import { Overview } from './overview.js';
+import type { Restore } from './restore.js';
 import { SubmissionPanel, useSubmission } from './submission.js';
 import { cycleTheme, initTheme, subscribe as subscribeTheme, themeSnapshot } from './theme.js';
 import { type ActivityQuery, rootName, type Save, type State } from './ui.js';
@@ -227,30 +228,37 @@ function App() {
     setActivityTick((n) => n + 1);
     return next;
   }
-  const save: Save = async (json, revision, credential, remove) => {
+  const save: Save = async (json, revision, { credential, remove, confirm_history } = {}) => {
     const r = await request('/api/config', {
       method: remove ? 'DELETE' : 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(remove ? { profile: remove, revision } : { config: json, revision, credential }),
+      body: JSON.stringify(
+        remove ? { profile: remove, revision } : { config: json, revision, credential, confirm_history },
+      ),
     });
     return applyConfigResponse(r);
   };
-  const restore = async (revision: string) => {
+  const restore: Restore = async (input) => {
     const r = await request('/api/config/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ revision }),
+      body: JSON.stringify(input),
     });
     return applyConfigResponse(r);
   };
   // 执行 WebDAV 上传或拉取，并用返回的最新状态刷新整个控制台。
-  const webdavAction = async (action: 'push' | 'pull', revision: string, force = false) => {
+  const webdavAction = async (
+    action: 'push' | 'pull',
+    revision: string,
+    force = false,
+    confirm_history?: string,
+  ) => {
     const r = await request('/api/webdav', {
       method: 'POST',
       // 一次上传可能包含两次 HEAD（各自可回退 GET）和一次 PUT。
       timeoutMs: 85_000,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, revision, force }),
+      body: JSON.stringify({ action, revision, force, confirm_history }),
     });
     return applyConfigResponse(r);
   };
@@ -380,7 +388,10 @@ function App() {
               data={data}
               query={activityQuery}
               onQuery={setActivityQuery}
-              onRefresh={() => setActivityTick((x) => x + 1)}
+              onRefresh={() => {
+                setActivityTick((x) => x + 1);
+                submission.refresh();
+              }}
             />
           ) : (
             <Library

@@ -11,6 +11,7 @@ import { main, registration } from '../src/cli.js';
 import { schema, starter } from '../src/core/config.js';
 import { selfTest } from '../src/self-test.js';
 import { createMcp, httpServer } from '../src/server.js';
+import { TaskStore } from '../src/tasks/store.js';
 import { toolList } from '../src/tools.js';
 import { davServer, sandbox } from './support.js';
 
@@ -140,7 +141,7 @@ describe('CLI', () => {
   it('syncs configuration with WebDAV through the webdav command', async () => {
     const { config } = await sandbox();
     vi.stubEnv('MEDIA_API_CONFIG', config);
-    const { info } = capture();
+    const { info, errors } = capture();
     expect(await main(['webdav', 'status'])).toBe(0);
     expect(JSON.parse(String(info.mock.calls.at(-1)?.[0]))).toEqual({ configured: false });
     expect(await main(['webdav', 'push'])).toBe(1);
@@ -163,6 +164,38 @@ describe('CLI', () => {
     expect(JSON.parse(dav.state.text ?? '{}')).toMatchObject({ history_days: 9 });
     expect(await main(['webdav', 'push', '--force'])).toBe(0);
     expect(JSON.parse(dav.state.text ?? '{}')).toMatchObject({ history_days: 3 });
+    dav.state.text = JSON.stringify({ ...cfg, history_days: 0 });
+    expect(await main(['webdav', 'pull', '--force'])).toBe(1);
+    const token = String(errors.mock.calls.at(-1)?.[0]).match(/--confirm-history ([a-f0-9]{64})/)?.[1];
+    expect(token).toBeTruthy();
+    expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(3);
+    const reviewed = dav.state.text;
+    dav.state.text = JSON.stringify({ ...cfg, history_days: 9 });
+    expect(await main(['webdav', 'pull', '--confirm-history', token ?? ''])).toBe(1);
+    expect(errors.mock.calls.at(-1)?.[0]).toMatch(/webdav pull.*review/i);
+    expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(3);
+    dav.state.text = reviewed;
+    expect(await main(['webdav', 'pull', '--confirm-history', token ?? ''])).toBe(0);
+    expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(0);
+  });
+  it('reports a saved WebDAV download when local history cleanup fails', async () => {
+    const { config } = await sandbox();
+    const { errors } = capture();
+    const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(cfg));
+    const dav = await davServer({ text: JSON.stringify({ ...cfg, history_days: 60 }) });
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    vi.stubEnv('MEDIA_API_WEBDAV_URL', dav.url);
+    vi.stubEnv('MEDIA_API_WEBDAV_PATH', 'config.json');
+    new TaskStore(config).close();
+    vi.spyOn(TaskStore.prototype, 'pruneHistory').mockImplementationOnce(() => {
+      throw Error('PRIVATE_ERROR');
+    });
+    expect(await main(['webdav', 'pull'])).toBe(1);
+    expect(errors.mock.calls.at(-1)?.[0]).toMatch(/configuration saved.*history cleanup/i);
+    expect(await readFile(config, 'utf8')).toBe(dav.state.text);
+    expect(await readFile(`${config}.bak`, 'utf8')).toBe(JSON.stringify(cfg));
+    await expect(readFile(`${config}.webdav.json`)).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it('renders configuration for Codex and generic clients and exports schema', async () => {
     const { base, config } = await sandbox();

@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react';
-import { type RefObject, useEffect, useId, useRef } from 'react';
+import { type RefObject, useId, useLayoutEffect, useRef } from 'react';
 import type { Action } from '../src/core/capabilities.js';
 import { tr } from './i18n.js';
 import { Estimate, type Quote } from './pricing.js';
@@ -23,7 +23,7 @@ export function ConfirmDialog({ request, onClose }: { request?: ConfirmRequest; 
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const messageId = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
     if (request && !element.open) {
@@ -39,7 +39,10 @@ export function ConfirmDialog({ request, onClose }: { request?: ConfirmRequest; 
       className="confirm-dialog"
       aria-label={request?.title ?? tr('确认操作')}
       aria-describedby={request ? messageId : undefined}
-      onClose={onClose}
+      onClose={(event) => {
+        // 原生 close 事件可能晚于下一次确认，不能清空已重新打开的弹窗。
+        if (!event.currentTarget.open) onClose();
+      }}
       onClick={(event) => {
         // 点击遮罩（事件目标为 dialog 本身）时关闭弹窗。
         if (event.target === dialog.current) dialog.current?.close();

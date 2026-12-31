@@ -6,15 +6,26 @@
 
 ### 新增
 
-- 控制台配置支持 WebDAV 同步：`GET/POST /api/webdav`、`webdav status|push|pull [--force]` 命令，以及配置页的上传/拉取按钮。仅从环境变量读取地址与凭据，使用 ETag 与 `If-Match` / `If-None-Match` 防止覆盖其他设备的修改；冲突时返回 `webdav_conflict` 并允许确认后强制上传。
+- 控制台配置支持 WebDAV 同步，提供 `GET/POST /api/webdav`、`webdav status`、`webdav push [--force]`、`webdav pull [--confirm-history <token>]` 以及配置页的上传和拉取按钮。仅从环境变量读取地址与凭据，使用 ETag 与条件请求检查远端修改，冲突时返回 `webdav_conflict`。
 - 项目素材库支持服务端筛选、排序与分页（`GET /api/files` 的 `query`、`kind`、`tag`、`sort`、`offset`、`limit` 参数），前端提供「加载更多」。
 - 素材库支持勾选多项后批量应用或清除标签（`POST /api/tags/batch`，单次最多 120 项）。整批校验通过后在一个事务中写入。
 - 用量页面新增按接口的预算进度条与最近 7 个 UTC 自然日的用量柱状图；`media_usage` 返回 `daily` 数组。
 - 配置表单页支持直接恢复上一份 `.bak` 备份，并展示备份时间与大小。
 - 控制台通过 `GET /api/state?paged=1` 与 `GET /api/activity` 分页读取任务和历史。展开记录时由 `GET /api/history/{id}/assets` 核对项目、保留期和文件版本。
 
+### 修复
+
+- 表单和高级 JSON 只显示有效备份。`POST /api/config/restore` 必须同时提交 `revision` 和 `backup_revision`。写锁内再次校验两份内容，冲突时中止。发布失败时尝试恢复原备份，并保留检测到的外部修改。删除最后一个接口后直接新建配置会保留原备份。
+- 保存、恢复和 WebDAV 拉取会在可能清理历史时提示影响范围。确认后立即按新期限清理所有相关项目的过期记录和素材关联。WebDAV 的 `history_confirmation` 响应提供与本地路径和两端文件内容绑定的确认值，无 ETag 时同样有效。文件变更后返回 `history_confirmation_expired`，提示重新核对。
+- 若配置已保存但历史清理失败，控制台和 CLI 会明确提示。检查数据库并刷新控制台后即可重试清理。修复连续弹窗中旧关闭事件误关新弹窗的问题。
+- `media_list_tasks`、`media_status` 的提交回执和控制台通过 `cancellable` 标识可取消的任务。取件、下载、占用或取消能力不匹配时不显示操作。旧回执在正常领取时补记匹配信息。轮询已确认完成但结果缺失或不完整时，可用原回执补取，不能取消。
+- “最近一次测试”在存在可恢复回执时每 5 秒查询本地状态，取消后同步刷新，隐藏时暂停。浏览器禁用会话存储时仍可打开控制台，无法记录请求 ID 的测试不会发送。
+
 ### 改进
 
+- 批量标签校验最多并行处理两项，与其他请求共享 `max_concurrency` 限制。验证失败或写入前取消会保留整批原标签。
+- 恢复、取消、费用预览、提交状态和请求处理纳入覆盖率统计。新增 DOM 交互与状态切换测试，`happy-dom` 仅用于开发测试。四项覆盖率门槛保持 90%。
+- Verify MCP 工作流更新 checkout、setup-node 和 cache，并固定完整提交号。手动运行时可选择 `macos-latest`、`macos-15` 或 `macos-26-intel`，保留三平台矩阵。
 - WebDAV 拉取按实际字节数限制在 4 MiB 内，写入前校验 UTF-8、配置和已有备份。同步状态同时核对本地修订号与远端强 ETag，首次覆盖已有远端文件需确认。上传时保留未保存的草稿。
 - 素材扫描先筛选再读取文件信息，最多并行读取 8 项。筛选变更会取消旧分页请求并清空选择。
 - 任务和历史各页显示 10 项。轮询保留跨页活动计数，配置变化会同步更新预算和余额。SQLite 按 UTC 日汇总最近 7 天的用量。

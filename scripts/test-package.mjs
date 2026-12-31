@@ -40,6 +40,7 @@ try {
     'dist/tasks/worker.js',
     'dist/tasks/provenance.js',
     'dist/tasks/submissions.js',
+    'dist/tasks/routes.js',
     'dist/media/identity.js',
     'dist/media/gallery.js',
     'dist/tasks/workflow.js',
@@ -73,6 +74,9 @@ try {
   );
   const dir = join(app, 'node_modules', 'media-api-mcp-ts');
   const entry = join(dir, 'dist', 'cli.js');
+  for (const folder of [app, dir]) {
+    assert.ok(!existsSync(join(folder, 'node_modules', 'happy-dom')), 'DOM tests must remain dev-only');
+  }
   const bin = join(
     app,
     'node_modules',
@@ -89,6 +93,7 @@ try {
   );
   const cli = async (...args) => (await run(process.execPath, [entry, ...args], opts)).stdout.trim();
   assert.equal(await cli('--version'), manifest.version);
+  assert.match(await cli('--help'), /pull \[--confirm-history <token>\]/);
   assert.equal(await cli('config-path'), config);
   assert.match(await cli('self-test'), /PASS .*20 tools.*image-to-image.*workflow restart.*recover_only/);
   assert.ok(!existsSync(config));

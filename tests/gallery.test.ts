@@ -1,11 +1,13 @@
 import { mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { gallery } from '../src/console-state.js';
 import { outputFor, parseConfig, starter } from '../src/core/config.js';
+import { Gateway } from '../src/gateway.js';
 import { assetReference } from '../src/media/catalog.js';
-import { setTags } from '../src/tasks/directory.js';
-import { sandbox } from './support.js';
+import { readTags, setTags } from '../src/tasks/directory.js';
+import { makePng, sandbox } from './support.js';
 
 const scan = vi.hoisted(() => ({
   count: 0,
@@ -52,6 +54,41 @@ beforeEach(() => {
 });
 
 describe('gallery directory scans', () => {
+  it.each([1, 4])(
+    'bounds full tag validation and stops before writing on abort with max_concurrency=%i',
+    async (max_concurrency) => {
+      const { config, root, dir } = await fixture();
+      await writeFile(
+        config,
+        JSON.stringify({ ...starter('https://example.org/v1', 'mock', 'studio', 'none'), max_concurrency }),
+      );
+      const png = await makePng();
+      const paths = Array.from({ length: 6 }, (_, index) => join(dir, filename(index)));
+      await Promise.all(paths.map((path) => writeFile(path, png)));
+      const ids = paths.map((path) => assetReference(root, path, 'image').asset_id);
+      const gateway = new Gateway();
+      const ctx = { config, roots: [pathToFileURL(root).href] };
+      const width = Math.min(max_concurrency, 2);
+      const bothStarted = Promise.withResolvers<void>();
+      scan.before = async () => {
+        if (scan.active === width) bothStarted.resolve();
+        await bothStarted.promise;
+      };
+      const results = await gateway.tagAssets(ids, ['before'], ctx);
+      expect(results.map((row) => row.asset_id)).toEqual(ids);
+      expect(scan.peak).toBe(width);
+      expect(scan.count).toBe(6);
+      const controller = new AbortController();
+      scan.before = async () => controller.abort();
+      scan.count = 0;
+      await expect(
+        gateway.tagAssets(ids, ['after'], { ...ctx, signal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(scan.active).toBe(0);
+      expect(scan.count).toBeLessThanOrEqual(width);
+      expect([...readTags(config, root).values()]).toEqual(ids.map(() => ['before']));
+    },
+  );
   it('checks only matches and only the requested page when sorting by name', async () => {
     const { root, config, cfg, dir } = await fixture();
     const id = assetReference(root, join(dir, filename(12)), 'image').asset_id;
