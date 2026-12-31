@@ -10,12 +10,31 @@ import { GalleryIndex } from '../src/media/gallery.js';
 import { readTags, setTags } from '../src/tasks/directory.js';
 import { makePng, sandbox } from './support.js';
 
+type DirectoryWatch = { signal: AbortSignal; change: () => void; error?: () => void };
 const scan = vi.hoisted(() => ({
   count: 0,
   active: 0,
   peak: 0,
   before: undefined as ((file: string) => Promise<void>) | undefined,
+  watches: undefined as DirectoryWatch[] | undefined,
 }));
+// 控制通知时机，避免建测试目录时的延迟事件干扰稳定命中测试。其余用例使用真实监听。
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    watch(dir: string, options: { signal: AbortSignal }, change: () => void) {
+      if (!scan.watches) return fs.watch(dir, options, change);
+      const watch: DirectoryWatch = { signal: options.signal, change };
+      scan.watches.push(watch);
+      return {
+        once(event: 'error', handler: () => void) {
+          watch[event] = handler;
+        },
+      };
+    },
+  };
+});
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -51,7 +70,7 @@ async function fixture() {
   return { root, config, dir, cfg };
 }
 beforeEach(() => {
-  Object.assign(scan, { count: 0, active: 0, peak: 0, before: undefined });
+  Object.assign(scan, { count: 0, active: 0, peak: 0, before: undefined, watches: undefined });
 });
 
 describe('gallery directory scans', () => {
@@ -203,10 +222,12 @@ describe('gallery directory scans', () => {
       const { root, config, cfg, dir } = await fixture();
       const index = new GalleryIndex();
       const options = { sort, limit: 4, index };
+      scan.watches = [];
       try {
         const first = await gallery(root, cfg, config, options);
         const cursor = first.next_cursor ?? '';
         expect(scan.count).toBe(24);
+        expect(scan.watches).toHaveLength(1);
         const id = assetReference(root, join(dir, filename(4)), 'image').asset_id;
         setTags(config, root, id, ['new']);
         const second = await gallery(root, cfg, config, { ...options, cursor });
@@ -215,6 +236,7 @@ describe('gallery directory scans', () => {
         await writeFile(join(dir, filename(4)), 'larger than before');
         const updated = await gallery(root, cfg, config, { ...options, cursor });
         expect(updated.items.map((x) => x.name)).toEqual([5, 6, 7, 8].map(filename));
+        expect(scan.count).toBe(28 + 4 + 24);
         await rm(join(dir, filename(5)));
         await writeFile(join(dir, filename(26)), 'larger and newer');
         expect((await gallery(root, cfg, config, { ...options, cursor })).items.map((x) => x.name)).toEqual(
@@ -231,6 +253,40 @@ describe('gallery directory scans', () => {
       }
     },
   );
+  it('discards an interrupted scan and ignores late events from the old watcher', async () => {
+    const { root, config, cfg } = await fixture();
+    const index = new GalleryIndex();
+    const watches: DirectoryWatch[] = [];
+    scan.watches = watches;
+    const options = { limit: 4, index };
+    try {
+      scan.before = async () => {
+        scan.before = undefined;
+        watches[0]?.change();
+      };
+      const first = await gallery(root, cfg, config, options);
+      expect(watches[0]?.signal.aborted).toBe(true);
+      const next = { ...options, cursor: first.next_cursor ?? '' };
+      const rebuilt = await gallery(root, cfg, config, next);
+      expect(rebuilt.items.map((item) => item.name)).toEqual([4, 5, 6, 7].map(filename));
+      expect(scan.count).toBe(48);
+
+      watches[0]?.error?.();
+      expect(watches[1]?.signal.aborted).toBe(false);
+      expect(await gallery(root, cfg, config, next)).toEqual(rebuilt);
+      expect(scan.count).toBe(52);
+
+      scan.before = async () => {
+        scan.before = undefined;
+        watches[1]?.error?.();
+      };
+      expect(await gallery(root, cfg, config, next)).toEqual(rebuilt);
+      expect(watches[1]?.signal.aborted).toBe(true);
+      expect(scan.count).toBe(52 + 4 + 24);
+    } finally {
+      index.clear();
+    }
+  });
   it('revalidates indexed results after a filter change and releases a cancelled scan', async () => {
     const { root, config, cfg, dir } = await fixture();
     const index = new GalleryIndex();
