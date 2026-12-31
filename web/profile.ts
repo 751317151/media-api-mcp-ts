@@ -13,12 +13,15 @@ export type Op = NonNullable<NonNullable<Profile['images']>['generate']>;
 export type Poll = NonNullable<Op['poll']>;
 export type Auth = NonNullable<Profile['auth']>;
 export type Document = ConfigInput;
+export type ReferenceMode = 'shared' | 'separate' | 'image_to_image' | 'edit';
 export interface Draft {
   original?: string;
   template: string;
   name: string;
   profile: Profile;
   active: Action[];
+  // 只在表单内记录用户的选择，仍保存两个独立的 MCP 能力。
+  referenceMode?: ReferenceMode;
 }
 // 用 getter 让语言切换后立即生效，避免模块加载时就把文案固定为某一种语言。
 export const labels = {
@@ -94,6 +97,58 @@ export function updateOperation(p: Profile, a: Action, patch: Partial<Op>): Prof
   const settings = p[group] ?? (group === 'images' ? { response_format: 'omit' } : {});
   return { ...p, [group]: { ...settings, [slot]: { ...(getOperation(p, a) ?? initial), ...patch } } };
 }
+// 同一路径可能有不同的上传模板、模型或轮询协议，只有完整配置一致时才自动合并。
+export function differentReferences(p: Profile) {
+  const from = p.images?.from_image;
+  const edit = p.images?.edit;
+  return !!from && !!edit && JSON.stringify(from) !== JSON.stringify(edit);
+}
+export function referenceMode(d: Draft): ReferenceMode | undefined {
+  const from = d.active.includes('image_to_image');
+  const edit = d.active.includes('edit');
+  if (!from) return edit ? 'edit' : undefined;
+  if (!edit) return 'image_to_image';
+  if (d.referenceMode === 'separate' || d.referenceMode === 'shared') return d.referenceMode;
+  return differentReferences(d.profile) ? 'separate' : 'shared';
+}
+export function setReferenceMode(d: Draft, mode: ReferenceMode): Draft {
+  const { from_image, edit } = d.profile.images ?? {};
+  const source = (referenceMode(d) === 'edit' ? edit : from_image) ??
+    edit ?? {
+      path: routes.image_to_image[2],
+      transport: 'multipart',
+    };
+  const images: NonNullable<Profile['images']> = { ...(d.profile.images ?? { response_format: 'omit' }) };
+  if (mode !== 'edit' && (!from_image || mode === 'shared')) images.from_image = structuredClone(source);
+  if (mode !== 'image_to_image' && (!edit || mode === 'shared')) images.edit = structuredClone(source);
+  const active = actions.filter((a) => {
+    if (a === 'image_to_image') return mode !== 'edit';
+    if (a === 'edit') return mode !== 'image_to_image';
+    return d.active.includes(a);
+  });
+  return { ...d, active, referenceMode: mode, profile: { ...d.profile, images } };
+}
+export function toggleReferences(d: Draft): Draft {
+  const mode = referenceMode(d);
+  if (!mode) return setReferenceMode(d, d.referenceMode ?? 'shared');
+  return {
+    ...d,
+    referenceMode: mode,
+    active: d.active.filter((a) => a !== 'image_to_image' && a !== 'edit'),
+  };
+}
+export function formActions(d: Draft) {
+  return referenceMode(d) === 'shared' ? d.active.filter((a) => a !== 'edit') : d.active;
+}
+export function formLabel(d: Draft, a: Action) {
+  return a === 'image_to_image' && referenceMode(d) === 'shared' ? tr('图生图 / 图片编辑') : labels[a];
+}
+export function updateDraftOperation(d: Draft, a: Action, patch: Partial<Op>): Draft {
+  let profile = updateOperation(d.profile, a, patch);
+  if ((a === 'image_to_image' || a === 'edit') && referenceMode(d) === 'shared')
+    profile = updateOperation(profile, a === 'edit' ? 'image_to_image' : 'edit', structuredClone(patch));
+  return { ...d, profile };
+}
 // Compact image examples omit size or n. Preserve those omissions when changing the format.
 export function setImageFormat(
   p: Profile,
@@ -131,6 +186,10 @@ export function toggleAction(d: Draft, a: Action): Draft {
   };
 }
 export const capabilities = (p: Profile) => actions.filter((a) => getOperation(p, a));
+// 只在加载时推断一次。编辑过程中即使两个路径暂时相同，也不主动收起独立面板。
+function initialDraft(draft: Draft): Draft {
+  return { ...draft, referenceMode: referenceMode(draft) };
+}
 export function createDraft(config: Document | null, template = 'custom', preset?: Profile): Draft {
   const base = preset ? template : 'studio';
   let name = base;
@@ -139,12 +198,12 @@ export function createDraft(config: Document | null, template = 'custom', preset
     ? structuredClone(preset)
     : updateOperation({ base_url: '', auth: { type: 'bearer' } }, 'image', {});
   if (profile.auth) delete profile.auth.key_env;
-  return { template, name, profile, active: capabilities(profile) };
+  return initialDraft({ template, name, profile, active: capabilities(profile) });
 }
 export function editDraft(config: Document, name: string): Draft {
   const profile = structuredClone(config.profiles[name]);
   if (!profile || !Object.hasOwn(config.profiles, name)) throw Error(tr('所选接口已不存在。'));
-  return { original: name, template: '', name, profile, active: capabilities(profile) };
+  return initialDraft({ original: name, template: '', name, profile, active: capabilities(profile) });
 }
 /** Strip only a known multi-segment operation suffix, never a custom single segment. */
 export function normalizedBase(p: Profile, active: Action[]) {

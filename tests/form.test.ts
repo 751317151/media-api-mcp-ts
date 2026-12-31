@@ -6,16 +6,23 @@ import { setLocale } from '../web/i18n.js';
 import {
   actions,
   createDraft,
+  differentReferences,
   editDraft,
   envName,
+  formActions,
+  formLabel,
   getOperation,
   normalizedBase,
+  referenceMode,
   removeProfile,
   replaceProfile,
   routePreview,
   saveDraft,
+  setReferenceMode,
   templates,
   toggleAction,
+  toggleReferences,
+  updateDraftOperation,
   updateOperation,
 } from '../web/profile.js';
 
@@ -169,6 +176,94 @@ describe('visual API profile editor', () => {
     expect(resolveModel(parseConfig(raw), 'image_to_image', {}).model).toBe('new-model');
     expect(cfg).toEqual(before);
     expect(saveDraft(raw, toggleAction(editDraft(raw, 'gemini'), 'image_to_image'))).toEqual(cfg);
+  });
+  it('edits one shared reference form while retaining both MCP capabilities and separate default routes', async () => {
+    const cfg = await readExample('openai');
+    cfg.defaults = { image_to_image: 'openai', edit: 'openai' };
+    const d = editDraft(cfg, 'openai');
+    expect(referenceMode(d)).toBe('shared');
+    expect(formActions(d)).toEqual(['image', 'image_to_image']);
+    expect(formLabel(d, 'image_to_image')).toBe('图生图 / 图片编辑');
+    expect(formLabel(d, 'image')).toBe('文生图');
+    const changed = updateDraftOperation(d, 'image_to_image', {
+      path: '/render',
+      model: 'override',
+      max_input_images: 3,
+      params: { strength: { type: 'number', min: 0, max: 1, default: 0.35 } },
+    });
+    const saved = saveDraft(cfg, updateDraftOperation(changed, 'edit', { models: ['alternative'] }));
+    expect(saved.defaults).toEqual(cfg.defaults);
+    expect(saved.profiles.openai?.images?.from_image).toEqual(saved.profiles.openai?.images?.edit);
+    expect(saved.profiles.openai?.images?.edit?.params).not.toBe(
+      saved.profiles.openai?.images?.from_image?.params,
+    );
+    for (const action of ['edit', 'image_to_image'] as const) {
+      const route = resolveModel(parseConfig(saved), action, {});
+      expect(route.model).toBe('override');
+      expect(route.op).toMatchObject({ path: '/render', max_input_images: 3, models: ['alternative'] });
+    }
+    expect(saveDraft(cfg, d)).toEqual(cfg);
+  });
+  it('preserves different custom upload templates on the same path, including after toggling both off and back on', async () => {
+    for (const template of ['gemini', 'flux']) {
+      const cfg = await readExample(template);
+      const draft = editDraft(cfg, template);
+      expect(differentReferences(draft.profile)).toBe(true);
+      expect(referenceMode(draft)).toBe('separate');
+      expect(formActions(draft)).toEqual(draft.active);
+      const hidden = toggleReferences(draft);
+      expect(referenceMode(hidden)).toBeUndefined();
+      const restored = toggleReferences(hidden);
+      expect(saveDraft(cfg, restored)).toEqual(cfg);
+      const changed = updateDraftOperation(restored, 'edit', { path: 'retouch' });
+      expect(changed.profile.images?.from_image).toEqual(draft.profile.images?.from_image);
+      expect(changed.profile.images?.edit?.path).toBe('retouch');
+      const merged = setReferenceMode(changed, 'shared');
+      expect(merged.profile.images?.edit).toEqual(draft.profile.images?.from_image);
+      expect(merged.profile.images?.edit).not.toBe(merged.profile.images?.from_image);
+      expect(referenceMode(merged)).toBe('shared');
+      const split = setReferenceMode(merged, 'separate');
+      expect(referenceMode(split)).toBe('separate');
+      expect(updateDraftOperation(split, 'image_to_image', { model: 'new' }).profile.images?.edit).toEqual(
+        merged.profile.images?.edit,
+      );
+    }
+  });
+  it('keeps single-capability profiles single until sharing is explicitly selected', async () => {
+    for (const mode of ['edit', 'image_to_image'] as const) {
+      const cfg = await readExample('gemini');
+      const images = cfg.profiles.gemini?.images;
+      if (!images) throw Error('Missing image settings');
+      delete images.response_format;
+      if (mode === 'edit') delete images.from_image;
+      else delete images.edit;
+      const draft = editDraft(cfg, 'gemini');
+      expect(referenceMode(draft)).toBe(mode);
+      const restored = toggleReferences(toggleReferences(draft));
+      expect(saveDraft(cfg, restored)).toEqual(cfg);
+      const source = getOperation(draft.profile, mode);
+      const merged = setReferenceMode(draft, 'shared');
+      for (const action of ['edit', 'image_to_image'] as const) {
+        expect(getOperation(merged.profile, action)).toEqual(source);
+        expect(getOperation(setReferenceMode(draft, 'separate').profile, action)).toEqual(source);
+      }
+      expect(saveDraft(cfg, setReferenceMode(merged, mode))).toEqual(cfg);
+      expect(parseConfig(saveDraft(cfg, merged)).profiles.gemini?.images?.edit).toBeDefined();
+    }
+  });
+  it('starts new reference endpoints shared and restores unsaved model changes across capability toggles', () => {
+    const draft = toggleReferences(createDraft(null));
+    expect(referenceMode(draft)).toBe('shared');
+    expect(draft.profile.images?.edit).toEqual({ path: 'images/edits', transport: 'multipart' });
+    const copy = updateDraftOperation(draft, 'image', { model: 'other' });
+    expect(copy.profile.images?.edit).toEqual(draft.profile.images?.edit);
+    const single = setReferenceMode(copy, 'edit');
+    const updated = updateDraftOperation(single, 'edit', { model: 'editing' });
+    const restored = toggleReferences(toggleReferences(updated));
+    expect(referenceMode(restored)).toBe('edit');
+    expect(restored.profile.images?.edit?.model).toBe('editing');
+    expect(restored.profile.images?.from_image?.model).toBeUndefined();
+    expect(setReferenceMode(restored, 'shared').profile.images?.from_image?.model).toBe('editing');
   });
   it('saves a reference-only profile, normalizes its URL and explains invalid fields', () => {
     const draft = toggleAction(toggleAction(createDraft(null), 'image'), 'image_to_image');

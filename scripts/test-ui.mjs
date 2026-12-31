@@ -16,6 +16,7 @@ import { checkRestore } from './test-restore-ui.mjs';
 import { checkRouting } from './test-routing-ui.mjs';
 import { checkStdio } from './test-stdio-ui.mjs';
 import { checkStudio } from './test-studio-ui.mjs';
+import { checkUnlock } from './test-unlock-ui.mjs';
 import { checkWebdavTabs } from './test-webdav-ui.mjs';
 import { confirmHelpers, createDavMock, findBrowser } from './ui-support.mjs';
 
@@ -211,9 +212,9 @@ try {
   await button('System settings').click();
   await button('WebDAV sync').click();
   await page.getByLabel('WebDAV URL', { exact: true }).waitFor();
-  assert.equal(await page.getByLabel('Check interval (minutes)').inputValue(), '2');
-  assert.ok(!(await page.getByRole('checkbox', { name: 'Auto-pull' }).isChecked()));
-  assert.ok(!(await page.getByRole('checkbox', { name: 'Auto-push' }).isChecked()));
+  assert.ok(!(await page.getByRole('checkbox', { name: 'Automatic sync' }).isChecked()));
+  assert.ok(!(await page.getByRole('checkbox', { name: 'Sync encrypted API keys' }).isChecked()));
+  assert.ok(await button('Sync now').isEnabled());
   await page.getByText('Last sync', { exact: true }).waitFor();
   await page.setViewportSize({ width: 320, height: 720 });
   await capture('webdav-mobile-en');
@@ -236,6 +237,7 @@ try {
   await page.getByRole('button', { name: '切换主题' }).click();
   assert.equal(await page.evaluate(() => localStorage.getItem('media-console-theme')), 'system');
   await checkWebdavTabs({ page, context, url: mock.url, config, davState, tailName, capture });
+  await checkUnlock({ context, base, root, assets, shots });
   // 环境变量配置只读，进入普通设置页不请求远端。
   process.env.MEDIA_API_WEBDAV_URL = davUrl;
   process.env.MEDIA_API_WEBDAV_PATH = 'ui-config.json';

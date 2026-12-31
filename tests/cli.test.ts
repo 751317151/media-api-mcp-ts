@@ -10,6 +10,7 @@ import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main, registration } from '../src/cli.js';
 import { schema, starter } from '../src/core/config.js';
+import { seal } from '../src/core/webdav-secrets.js';
 import { selfTest } from '../src/self-test.js';
 import { createMcp, httpServer } from '../src/server.js';
 import { TaskStore } from '../src/tasks/store.js';
@@ -178,6 +179,27 @@ describe('CLI', () => {
     dav.state.text = reviewed;
     expect(await main(['webdav', 'pull', '--confirm-history', token ?? ''])).toBe(0);
     expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(0);
+  });
+  it('blocks CLI uploads including --force when the encrypted remote has not been unlocked', async () => {
+    const { config } = await sandbox();
+    const { info } = capture();
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    const encrypted = await seal(
+      { passphrase: 'test password for CLI', revisionKey: randomBytes(32) },
+      text,
+      [],
+    );
+    await writeFile(config, text);
+    const dav = await davServer({ text: encrypted });
+    vi.stubEnv('MEDIA_API_CONFIG', config);
+    vi.stubEnv('MEDIA_API_WEBDAV_URL', dav.url);
+    vi.stubEnv('MEDIA_API_WEBDAV_PATH', 'config.json');
+    expect(await main(['webdav', 'status'])).toBe(0);
+    expect(JSON.parse(String(info.mock.calls.at(-1)?.[0])).plan).toBe('locked');
+    expect(await main(['webdav', 'push'])).toBe(1);
+    expect(await main(['webdav', 'push', '--force'])).toBe(1);
+    expect(dav.state.text).toBe(encrypted);
+    expect(dav.state.puts).toHaveLength(0);
   });
   it('reports a saved WebDAV download when local history cleanup fails', async () => {
     const { config } = await sandbox();

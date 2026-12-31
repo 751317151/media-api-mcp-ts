@@ -13,7 +13,7 @@ import type { Action } from '../src/core/config.js';
 import { pathModelPattern, validBase, validName } from '../src/core/routes.js';
 import { request } from './api.js';
 import { tr } from './i18n.js';
-import { type Draft, getOperation, labels, updateOperation } from './profile.js';
+import { type Draft, formActions, formLabel, getOperation, updateDraftOperation } from './profile.js';
 
 type Catalog = { models: string[]; partial: boolean };
 type Target = 'default' | Action | `other-${Action}`;
@@ -95,7 +95,8 @@ function Picker({
   const [query, setQuery] = useState('');
   const [target, setTarget] = useState(initial);
   const list = useRef<HTMLDivElement>(null);
-  const { profile, active } = draft;
+  const { profile } = draft;
+  const active = formActions(draft);
   const multiple = target.startsWith('other-');
   const action = target === 'default' ? undefined : (target.replace(/^other-/, '') as Action);
   const op = action && getOperation(profile, action);
@@ -109,7 +110,7 @@ function Picker({
         const operation = getOperation(profile, a);
         return !operation?.model && operation?.path.includes('{model}');
       });
-  const overrides = active.filter((a) => getOperation(profile, a)?.model).map((a) => labels[a]);
+  const overrides = active.filter((a) => getOperation(profile, a)?.model).map((a) => formLabel(draft, a));
   useEffect(() => {
     const node = dialog.current;
     node?.showModal();
@@ -121,13 +122,10 @@ function Picker({
       if (model !== current) change({ ...draft, profile: { ...profile, model } });
     } else if (multiple) {
       const models = others.includes(model) ? others.filter((v) => v !== model) : [...others, model];
-      change({
-        ...draft,
-        profile: updateOperation(profile, action, { models: models.length ? models : undefined }),
-      });
+      change(updateDraftOperation(draft, action, { models: models.length ? models : undefined }));
       return;
     } else if (model !== (current ?? ''))
-      change({ ...draft, profile: updateOperation(profile, action, { model: model || undefined }) });
+      change(updateDraftOperation(draft, action, { model: model || undefined }));
     dialog.current?.close();
   }
   return (
@@ -185,12 +183,12 @@ function Picker({
             <option value="default">{tr('默认模型 ID')}</option>
             {active.map((a) => (
               <option key={a} value={a}>
-                {tr('{}模型', labels[a])}
+                {tr('{}模型', formLabel(draft, a))}
               </option>
             ))}
             {active.map((a) => (
               <option key={a} value={`other-${a}`}>
-                {labels[a]} {tr('· 其他模型')}
+                {formLabel(draft, a)} {tr('· 其他模型')}
               </option>
             ))}
           </select>

@@ -8,13 +8,15 @@ export async function checkConnection({ page, button, capture, system, answerCon
   const davPath = page.getByLabel('远端文件路径', { exact: true });
   const davUser = page.getByLabel('WebDAV 用户名', { exact: true });
   const davPassword = page.getByLabel('WebDAV 密码', { exact: true });
-  const autoPull = page.getByRole('checkbox', { name: '自动拉取' });
-  const autoPush = page.getByRole('checkbox', { name: '自动推送' });
-  const autoInterval = page.getByLabel('检查间隔（分钟）', { exact: true });
+  const automatic = page.getByRole('checkbox', { name: '自动同步' });
+  const encrypted = page.getByRole('checkbox', { name: '加密同步 API 密钥' });
+  const secret = page.getByLabel('同步密码', { exact: true });
+  const repeated = page.getByLabel('确认同步密码', { exact: true });
   await davUrlInput.waitFor();
-  assert.ok(await autoPull.isChecked());
-  assert.ok(await autoPush.isChecked());
-  assert.equal(await autoInterval.inputValue(), '5');
+  assert.ok(await automatic.isChecked());
+  assert.ok(!(await encrypted.isChecked()));
+  assert.equal(await secret.count(), 0);
+  assert.equal(await page.getByLabel('检查间隔（分钟）').count(), 0);
   assert.equal(await davPath.inputValue(), 'media-api-mcp-ts-config.json');
   assert.equal(await davPassword.getAttribute('type'), 'password');
   await davUrlInput.fill(davUrl);
@@ -53,13 +55,41 @@ export async function checkConnection({ page, button, capture, system, answerCon
   assert.equal(await davUrlInput.inputValue(), '');
   await davUrlInput.fill(davUrl);
   await davPath.fill('ui-config.json');
-  await autoInterval.fill('0');
+  await encrypted.check();
+  assert.equal(await secret.getAttribute('type'), 'password');
+  assert.equal(await repeated.getAttribute('type'), 'password');
+  await secret.fill('short');
   await button('保存 WebDAV 设置').click();
-  assert.ok(await autoInterval.evaluate((input) => input.validity.rangeUnderflow));
+  await page.getByRole('alert').filter({ hasText: '同步密码至少需要' }).waitFor();
+  await secret.fill('test-sync-only');
+  await repeated.fill('wrong-confirmation');
+  await button('保存 WebDAV 设置').click();
+  await page.getByRole('alert').filter({ hasText: '同步密码不一致' }).waitFor();
+  await repeated.fill('test-sync-only');
+  await davUser.fill('demo');
+  await davPassword.fill('test-sync-only');
+  await button('保存 WebDAV 设置').click();
+  await page.getByRole('alert').filter({ hasText: '同步密码不能与 WebDAV 密码相同' }).waitFor();
+  await davUser.fill('');
+  await davPassword.fill('');
+  const testRequest = page.waitForRequest('**/api/webdav/test');
+  await button('测试连接').click();
+  assert.ok(!(await testRequest).postData().includes('test-sync-only'));
+  await page.getByRole('status').filter({ hasText: '未找到远端文件' }).waitFor();
+  assert.ok(
+    await page.evaluate(
+      () =>
+        ![localStorage, sessionStorage].some((store) => JSON.stringify(store).includes('test-sync-only')),
+    ),
+  );
+  await capture('webdav-encryption-mobile');
   assert.ok(!existsSync(`${config}.webdav-settings.json`));
-  await autoInterval.fill('2');
-  await autoPush.uncheck();
-  await autoPull.uncheck();
+  await encrypted.uncheck();
+  await encrypted.check();
+  assert.equal(await secret.inputValue(), '');
+  assert.equal(await repeated.inputValue(), '');
+  await encrypted.uncheck();
+  await automatic.uncheck();
   await button('保存 WebDAV 设置').click();
   await page.getByText(davTarget, { exact: true }).waitFor();
   await page.setViewportSize({ width: 1366, height: 940 });
@@ -68,10 +98,10 @@ export async function checkConnection({ page, button, capture, system, answerCon
   await page.getByText(davTarget, { exact: true }).waitFor();
   assert.equal(await davPath.inputValue(), 'ui-config.json');
   assert.equal(await davPassword.inputValue(), '');
-  assert.equal(await autoInterval.inputValue(), '2');
-  assert.ok(!(await autoPull.isChecked()));
-  assert.ok(!(await autoPush.isChecked()));
+  assert.ok(!(await automatic.isChecked()));
+  assert.ok(!(await encrypted.isChecked()));
   await davPath.fill('next.json');
+  assert.ok(await button('立即同步').isDisabled());
   assert.ok(await button('从 WebDAV 拉取').isDisabled());
   await button('刷新 WebDAV 状态').click();
   await answerConfirm('放弃修改', false);

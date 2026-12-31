@@ -18,10 +18,12 @@ import {
   revision,
   source,
   state,
+  syncNow,
   update,
   webdavPull,
   webdavPush,
   webdavStatus,
+  webdavUnlock,
   withConfigLock,
 } from './console-state.js';
 import { loadConfig, type Medium, parseConfig, resolveModel } from './core/config.js';
@@ -304,15 +306,40 @@ export function createHandler({
         }
         if (route === '/api/webdav/test' && req.method === 'POST')
           return respond(200, await testWebdav(path, await consoleInput(req, 32 * 1024)));
-        if (route === '/api/webdav' && req.method === 'GET')
-          return respond(200, await webdavStatus(path, params.get('connection_revision') ?? undefined));
+        if (route === '/api/webdav/unlock' && req.method === 'POST') {
+          if (saving) throw new Conflict();
+          saving = true;
+          try {
+            const { form, webdav } = await webdavUnlock(path, await consoleInput(req, 4096));
+            auto.unlocked(form, webdav);
+            return respond(200, {
+              ...(await state(root, path, {})),
+              webdav,
+              auto_sync: auto.status,
+              webdav_form: form,
+            });
+          } finally {
+            saving = false;
+          }
+        }
+        if (route === '/api/webdav' && req.method === 'GET') {
+          const current = auto.status;
+          const webdav = await webdavStatus(path, params.get('connection_revision') ?? undefined);
+          if (
+            webdav.unlock &&
+            current === auto.status &&
+            current?.connection_revision === webdav.unlock.connection_revision
+          )
+            auto.manual(webdav);
+          return respond(200, webdav);
+        }
         if (route === '/api/webdav' && req.method === 'POST') {
           if (saving) throw new Conflict();
           saving = true;
           try {
             const parsed = z
               .strictObject({
-                action: z.enum(['push', 'pull']),
+                action: z.enum(['push', 'pull', 'sync']),
                 revision: z.string(),
                 force: z.boolean().optional(),
                 connection_revision: z.string().length(64).optional(),
@@ -320,6 +347,11 @@ export function createHandler({
               })
               .safeParse(await consoleInput(req, 2048));
             requireThat(parsed.success, 'WebDAV 请求格式无效。');
+            if (parsed.data.action === 'sync') {
+              const webdav = await syncNow(path, parsed.data.revision, parsed.data.connection_revision);
+              auto.manual(webdav);
+              return respond(200, { ...(await state(root, path, {})), webdav, auto_sync: auto.status });
+            }
             if (parsed.data.action === 'push') {
               const webdav = await webdavPush(
                 path,
@@ -447,6 +479,8 @@ export function createHandler({
         else if (
           error instanceof Problem &&
           (error.code === 'webdav_conflict' ||
+            error.code === 'webdav_locked' ||
+            error.code === 'webdav_unverified' ||
             error.code === 'webdav_settings_changed' ||
             error.code === 'history_confirmation_expired')
         )

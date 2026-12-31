@@ -55,11 +55,13 @@ describe('WebDAV console progress', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-  it('checks once, pauses hidden polling and resumes with a single local read', async () => {
+  it('reads local progress once, stays idle and resumes with a single local read', async () => {
     const pending = Promise.withResolvers<Response>();
     read.mockResolvedValueOnce(Response.json(current)).mockReturnValueOnce(pending.promise);
     await act(() => root.render(<Panel />));
-    expect(read.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(read.mock.calls[0]?.[1]?.method).toBe('GET');
+    await advance(60000);
+    expect(read).toHaveBeenCalledTimes(1);
     visibility(true);
     await advance(60000);
     expect(read).toHaveBeenCalledTimes(1);
@@ -79,10 +81,10 @@ describe('WebDAV console progress', () => {
     await act(() => root.render(<Panel busy synced="new" />));
     await act(() => root.render(<Panel synced="new" />));
     await advance(15000);
-    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledTimes(1);
     expect(host.textContent).toBe('current 1');
     progress.remote.local_revision = 'newer';
-    await advance(5000);
+    await act(() => visibility(false));
     expect(host.textContent).toBe('current 2');
   });
   it('invalidates a pending workspace read when connection settings are saved', async () => {
@@ -91,12 +93,14 @@ describe('WebDAV console progress', () => {
     expect(latest.current).toBe(1);
     expect(host.textContent).toBe('off 1');
   });
-  it('does not repeat a failed opening POST and ignores a response superseded by a save', async () => {
+  it('does not retry idle reads and ignores a response superseded by a save', async () => {
     const pending = Promise.withResolvers<Response>();
     read.mockRejectedValueOnce(new Error('unavailable')).mockReturnValueOnce(pending.promise);
     await act(() => root.render(<Panel />));
     await advance(5000);
-    expect(read.mock.calls.map(([, opts]) => opts?.method)).toEqual(['POST', 'GET']);
+    expect(read).toHaveBeenCalledTimes(1);
+    visibility(false);
+    expect(read.mock.calls.map(([, opts]) => opts?.method)).toEqual(['GET', 'GET']);
     latest.current++;
     await act(() => pending.resolve(Response.json({ result: 'conflict' })));
     expect(host.textContent).toBe('current 0');
@@ -109,7 +113,7 @@ describe('WebDAV console progress', () => {
     expect(read.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     await act(() => pending.resolve(Response.json({ result: 'conflict' })));
     await act(() => root.render(<Panel />));
-    await advance(5000);
+    await act(() => visibility(false));
     expect(host.textContent).toBe('off 0');
     await advance(60000);
     expect(read).toHaveBeenCalledTimes(2);
@@ -135,8 +139,24 @@ describe('WebDAV console progress', () => {
     expect(host.textContent).toBe('scheduled 1');
     await advance(1000);
     expect(host.textContent).toBe('current 1');
+    await advance(60000);
+    expect(read).toHaveBeenCalledTimes(2);
     await act(() => changed());
     expect(host.textContent).toBe('off 2');
+  });
+  it('waits for the advertised retry time and stops after the final failure', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    read
+      .mockResolvedValueOnce(Response.json({ result: 'retry', retry_at: Date.now() + 15000 }))
+      .mockResolvedValueOnce(Response.json({ result: 'failed' }));
+    await act(() => root.render(<Panel />));
+    expect(host.textContent).toBe('retry 0');
+    await advance(14999);
+    expect(read).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(host.textContent).toBe('failed 0');
+    await advance(60000);
+    expect(read).toHaveBeenCalledTimes(2);
   });
   it('shares one channel, sends only change types and ignores unknown messages', async () => {
     const post = vi.fn();

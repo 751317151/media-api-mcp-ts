@@ -6,9 +6,7 @@ import { confirmHelpers, waitForMock } from './ui-support.mjs';
 export async function checkWebdavTabs({ page, context, url, config, davState, tailName, capture }) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const { answerConfirm } = confirmHelpers(page);
-  const autoPull = page.getByRole('checkbox', { name: '自动拉取' });
-  const autoPush = page.getByRole('checkbox', { name: '自动推送' });
-  const autoInterval = page.getByLabel('检查间隔（分钟）', { exact: true });
+  const automatic = page.getByRole('checkbox', { name: '自动同步' });
   const readConfig = async () => JSON.parse(await readFile(config, 'utf8'));
   const initial = await readConfig();
   // 同步关闭时就打开另一页。干净的表单自动更新，密码草稿需明确放弃。
@@ -18,16 +16,18 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   await peer.goto(`${url}/settings`);
   await peerButton('WebDAV 同步').click();
   await peerPassword.waitFor();
-  assert.ok(!(await peer.getByRole('checkbox', { name: '自动推送' }).isChecked()));
+  assert.ok(!(await peer.getByRole('checkbox', { name: '自动同步' }).isChecked()));
   await button('系统设置').click();
   await button('WebDAV 同步').click();
-  await autoPull.check();
-  await autoPush.check();
+  await automatic.check();
   await button('保存 WebDAV 设置').click();
   await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
+  // 重新启用同步只自动拉取。关闭期间保存在本机的变更由用户主动推送。
+  await button('立即同步').click();
+  await page.getByText('同步完成。', { exact: true }).waitFor();
   await page.getByText('已与远端同步。', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), initial);
-  await peer.getByRole('checkbox', { name: '自动推送', checked: true }).waitFor();
+  await peer.getByRole('checkbox', { name: '自动同步', checked: true }).waitFor();
   await peerPassword.fill('peer-draft');
   // 旧连接的测试即使成功，也不能在接收连接变更通知之后显示成功提示。
   const testing = Promise.withResolvers();
@@ -44,7 +44,7 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   try {
     await peerButton('测试连接').click();
     await waitForMock(testing, 'WebDAV connection test');
-    await autoInterval.fill('3');
+    await automatic.uncheck();
     await button('保存 WebDAV 设置').click();
     await peer.getByRole('alert').filter({ hasText: 'WebDAV 连接已在其他页面更改' }).waitFor();
   } finally {
@@ -53,7 +53,14 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   await peer.locator('.webdav-panel .spin').waitFor({ state: 'hidden' });
   assert.equal(await peer.getByText('连接成功，已找到远端文件。').count(), 0);
   assert.equal(await peerPassword.inputValue(), 'peer-draft');
-  for (const label of ['保存 WebDAV 设置', '测试连接', '清除连接', '从 WebDAV 拉取', '上传到 WebDAV'])
+  for (const label of [
+    '保存 WebDAV 设置',
+    '测试连接',
+    '清除连接',
+    '立即同步',
+    '从 WebDAV 拉取',
+    '上传到 WebDAV',
+  ])
     assert.ok(await peerButton(label).isDisabled());
   await peerButton('刷新 WebDAV 状态').click();
   await confirmHelpers(peer).answerConfirm('放弃修改', false);
@@ -62,7 +69,9 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   await confirmHelpers(peer).answerConfirm('放弃修改');
   await peerPassword.waitFor();
   assert.equal(await peerPassword.inputValue(), '');
-  assert.equal(await peer.getByLabel('检查间隔（分钟）', { exact: true }).inputValue(), '3');
+  assert.ok(!(await peer.getByRole('checkbox', { name: '自动同步' }).isChecked()));
+  await button('立即同步').click();
+  await page.getByText('同步完成。', { exact: true }).waitFor();
   // 延迟远端 GET，在传输完成前编辑两份草稿，确保后台拉取不会覆盖输入。
   const latest = { ...initial, max_concurrency: 12 };
   davState.text = JSON.stringify(latest);
@@ -76,7 +85,8 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   };
   const peerDraft = JSON.stringify({ ...initial, max_concurrency: 10 });
   try {
-    await page.reload();
+    await automatic.check();
+    await button('保存 WebDAV 设置').click();
     await waitForMock(pulling, 'automatic WebDAV pull');
     await peerButton('高级 JSON').click();
     await peer.getByLabel('完整配置 JSON').fill(peerDraft);
@@ -111,6 +121,9 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   davState.text = JSON.stringify({ ...latest, max_concurrency: 15 });
   davState.etag = '"conflicting-device"';
   await page.reload();
+  await button('系统设置').click();
+  await button('WebDAV 同步').click();
+  await button('立即同步').click();
   await button('处理同步冲突').click();
   await page.getByText('两端都已修改。自动同步已暂停，请选择保留哪一份配置。', { exact: true }).waitFor();
   await page.setViewportSize({ width: 320, height: 720 });
@@ -128,8 +141,7 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   assert.equal((await readConfig()).max_concurrency, 15);
   assert.equal(await peer.getByLabel('完整配置 JSON').inputValue(), peerDraft);
   await peerButton('WebDAV 同步').click();
-  await autoPull.uncheck();
-  await autoPush.uncheck();
+  await automatic.uncheck();
   await button('保存 WebDAV 设置').click();
   await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
   await peer.getByText('自动同步已关闭，仅手动上传或拉取。').waitFor();

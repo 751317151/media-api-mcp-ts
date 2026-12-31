@@ -133,13 +133,14 @@ export async function checkRouting(
   await models.waitFor({ state: 'hidden' });
   assert.deepEqual(calls.splice(0), ['GET /v1/models']);
   assert.ok(await button('保存接口').isDisabled());
-  await ability('图生图').click();
-  assert.equal(await field('图生图请求路径').inputValue(), 'images/edits');
+  await ability('图生图 / 图片编辑').click();
+  assert.equal(await field('图生图 / 图片编辑请求路径').inputValue(), 'images/edits');
   assert.equal(await field('参考图格式').inputValue(), 'multipart');
-  await button('选择图生图模型').click();
+  await button('选择图生图 / 图片编辑模型').click();
   assert.equal(await field('填入位置').inputValue(), 'image_to_image');
+  assert.equal(await field('填入位置').locator('option[value="edit"]').count(), 0);
   await button('image-photo-v3').click();
-  await field('图生图请求路径').fill('variations');
+  await field('图生图 / 图片编辑请求路径').fill('variations');
   await field('参考图格式').selectOption('data_uri_array');
   await field('最多参考图数').selectOption('2');
   await field('参考图格式').selectOption('base64');
@@ -155,9 +156,16 @@ export async function checkRouting(
   await capture('reference-config');
   await page.setViewportSize({ width: 375, height: 812 });
   await capture('reference-config-mobile');
+  await button('切换界面语言').click();
+  assert.equal(await field('Reference image endpoint').inputValue(), 'shared');
+  await capture('reference-config-mobile-en');
+  await button('Switch interface language').click();
   await page.setViewportSize({ width: 1290, height: 900 });
   await button('保存接口').click();
   await page.getByRole('status').filter({ hasText: '已保存 form_bridge' }).waitFor();
+  const savedImages = (await readConfig()).profiles.form_bridge.images;
+  assert.deepEqual(savedImages.edit, savedImages.from_image);
+  assert.equal(await field('参考图接口').inputValue(), 'shared');
   assert.deepEqual((await readConfig()).profiles.form_bridge.images.from_image, {
     path: 'variations',
     model: 'image-photo-v3',

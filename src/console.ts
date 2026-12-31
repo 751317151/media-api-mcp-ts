@@ -7,6 +7,7 @@ import { configPath } from './core/config.js';
 import { requireThat, setTranslator } from './core/errors.js';
 import { translate } from './core/locale.js';
 import { listenLoopback } from './core/loopback.js';
+import { forgetWebdavSession } from './core/webdav-settings.js';
 import { workspace } from './core/workspace.js';
 import { Gateway } from './gateway.js';
 import { GalleryIndex } from './media/gallery.js';
@@ -34,6 +35,7 @@ export async function consoleServer(
   server.once('close', () => {
     index.clear();
     auto.stop();
+    forgetWebdavSession(path);
   });
   await auto.check();
   return { server, url: `http://127.0.0.1:${boundPort}/#${token}` };

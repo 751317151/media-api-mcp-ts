@@ -35,7 +35,7 @@ export function watchTabs(onChange: (change: Change) => void) {
   };
 }
 
-// 新打开的页面触发一次核对。此后的轻量轮询只读本地进度，远端定时器属于服务端。
+// 浏览器只读取本机进度。启动和保存由服务端处理，空闲时不设轮询定时器。
 export function useAutoStatus(
   data: State | undefined,
   setData: Dispatch<SetStateAction<State | undefined>>,
@@ -60,20 +60,22 @@ export function useAutoStatus(
     const abort = new AbortController();
     const readId = latestRead.current;
     const obsolete = () => abort.signal.aborted || readId !== latestRead.current;
-    let timer: number;
+    let timer: number | undefined;
     let reading = false;
     const schedule = () => {
       const fast = status.result === 'checking' || status.result === 'scheduled';
-      timer = window.setTimeout(() => void read(false), fast ? 1000 : 5000);
+      if (!fast && status.result !== 'retry') return;
+      const delay = fast ? 1000 : Math.max(1000, (status.retry_at ?? Date.now() + 5000) - Date.now());
+      timer = window.setTimeout(() => void read(), delay);
     };
-    async function read(check: boolean) {
-      if (reading || (!check && document.hidden)) return;
+    async function read() {
+      if (reading || document.hidden) return;
       reading = true;
       try {
         const response = await request('/api/webdav/auto', {
           signal: abort.signal,
-          method: check ? 'POST' : 'GET',
-          timeoutMs: check ? 120000 : 10000,
+          method: 'GET',
+          timeoutMs: 10000,
         });
         const next: AutoStatus | null = await response.json();
         if (obsolete()) return;
@@ -105,10 +107,12 @@ export function useAutoStatus(
     }
     function resume() {
       window.clearTimeout(timer);
-      if (!document.hidden) void read(false);
+      if (!document.hidden) void read();
     }
     document.addEventListener('visibilitychange', resume);
-    if (first) void read(true);
+    // 连接保存后的状态快照也可能跨过一次拉取。终态没有轮询，必须立即核对这个差异。
+    const local = status.remote?.local_revision;
+    if (first || (local && local !== revision && mismatch.current !== `${revision}:${local}`)) void read();
     else schedule();
     return () => {
       abort.abort();

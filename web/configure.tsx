@@ -18,6 +18,7 @@ import { SettingsForm } from './settings.js';
 import { Heading, type Save, type State, time } from './ui.js';
 import { VisualProfiles } from './visual.js';
 import { type WebDavAction, WebDavPanel } from './webdav.js';
+import type { UnlockAction } from './webdav-unlock.js';
 import './settings.css';
 
 type Section = 'general' | 'routing' | 'webdav' | 'backup' | 'json';
@@ -27,6 +28,7 @@ export function Configure({
   restore,
   webdav,
   openSync,
+  unlock,
   autoChanged,
   testing,
   system,
@@ -37,6 +39,7 @@ export function Configure({
   restore: Restore;
   webdav: WebDavAction;
   openSync: number;
+  unlock: UnlockAction;
   autoChanged: (revision?: string) => void;
   testing: boolean;
   system: boolean;
@@ -212,6 +215,7 @@ export function Configure({
           data={data}
           dirty={dirty}
           webdav={webdav}
+          unlock={unlock}
           autoChanged={autoChanged}
           saving={saving}
           setSaving={setSaving}

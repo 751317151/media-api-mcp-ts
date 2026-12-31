@@ -271,9 +271,9 @@ function App() {
     });
     return applyConfigResponse(r);
   };
-  // 执行 WebDAV 上传或拉取，并用返回的最新状态刷新整个控制台。
+  // 立即同步也可能改写本地配置，使用返回的快照刷新整个控制台。
   const webdavAction = async (
-    action: 'push' | 'pull',
+    action: 'sync' | 'push' | 'pull',
     revision: string,
     connection_revision: string,
     force = false,
@@ -281,8 +281,8 @@ function App() {
   ) => {
     const r = request('/api/webdav', {
       method: 'POST',
-      // 一次上传可能包含两次 HEAD（各自可回退 GET）和一次 PUT。
-      timeoutMs: 85_000,
+      // 立即同步还需先核对两端版本，再执行上传或拉取。
+      timeoutMs: action === 'sync' ? 120_000 : 85_000,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, revision, connection_revision, force, confirm_history }),
     });
@@ -370,6 +370,21 @@ function App() {
             {error}
           </p>
         )}
+        {data?.auto_sync?.result === 'locked' && (
+          <div className="notice sync-conflict" role="status">
+            <span>{tr('WebDAV 已锁定，上传和拉取已暂停。')}</span>
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => {
+                setPage('settings');
+                setOpenSync((n) => n + 1);
+              }}
+            >
+              {tr('查看同步设置')}
+            </button>
+          </div>
+        )}
         {data?.auto_sync?.result === 'conflict' && (
           <div className="notice error sync-conflict" role="alert">
             <span>{tr('WebDAV 同步冲突，已保留本机和远端配置。')}</span>
@@ -385,26 +400,47 @@ function App() {
             </button>
           </div>
         )}
-        {data && (configSeen || page === 'config' || page === 'studio' || page === 'settings') && (
-          <div hidden={page !== 'config' && page !== 'studio' && page !== 'settings'}>
-            <Suspense fallback={<p className="loading">{tr('正在载入配置界面…')}</p>}>
-              <Configure
-                data={data}
-                save={save}
-                restore={restore}
-                webdav={webdavAction}
-                openSync={openSync}
-                autoChanged={autoChanged}
-                testing={page === 'studio'}
-                system={page === 'settings'}
-                onTest={(active, name) => {
-                  if (active) setTestProfile(name);
-                  setPage(active ? 'studio' : 'config');
-                }}
-              />
-            </Suspense>
-          </div>
-        )}
+        {data &&
+          (configSeen ||
+            data.auto_sync?.remote?.unlock ||
+            page === 'config' ||
+            page === 'studio' ||
+            page === 'settings') && (
+            <div hidden={page !== 'config' && page !== 'studio' && page !== 'settings'}>
+              <Suspense fallback={<p className="loading">{tr('正在载入配置界面…')}</p>}>
+                <Configure
+                  data={data}
+                  save={save}
+                  restore={restore}
+                  webdav={webdavAction}
+                  unlock={async (input) => {
+                    const next = await applyConfigResponse(
+                      request('/api/webdav/unlock', {
+                        method: 'POST',
+                        timeoutMs: 85000,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(input),
+                      }),
+                    );
+                    notifyTabs('connection');
+                    if (!next.webdav?.synced) {
+                      setPage('settings');
+                      setOpenSync((n) => n + 1);
+                    }
+                    return next;
+                  }}
+                  openSync={openSync}
+                  autoChanged={autoChanged}
+                  testing={page === 'studio'}
+                  system={page === 'settings'}
+                  onTest={(active, name) => {
+                    if (active) setTestProfile(name);
+                    setPage(active ? 'studio' : 'config');
+                  }}
+                />
+              </Suspense>
+            </div>
+          )}
         {data && (
           <>
             {(page === 'activity' || page === 'studio') && (

@@ -198,6 +198,22 @@ export const en: Record<string, string> = {
   图片编辑: 'Image edit',
   '图片链接 · URL': 'Image URL · URL',
   图生图: 'Image to image',
+  '图生图 / 图片编辑': 'Image to image / edit',
+  参考图接口: 'Reference image endpoint',
+  共用接口: 'Shared endpoint',
+  单独配置图片编辑接口: 'Separate editing endpoint',
+  仅图生图: 'Image to image only',
+  仅图片编辑: 'Image editing only',
+  共用参考图接口: 'Share the reference image endpoint',
+  确认共用: 'Use shared settings',
+  '两项配置不同。将用{}的路径、模型和请求设置替换{}的原有配置，保存接口后生效。':
+    'The settings differ. Saving this provider will use the path, model and request settings for {} to replace those for {}.',
+  '两项能力共用下方设置。若服务商只支持其中一项，请单独选择。':
+    'Both capabilities use the settings below. If your provider only supports one, select it here.',
+  '两项能力各自设置。路径相同时也可以使用不同的模型和上传格式。':
+    'Configure each capability separately. Even with the same path, models and upload formats can differ.',
+  '仅启用所选能力。确认服务商支持两项能力后，再选择共用或单独配置。':
+    'Only the selected capability is enabled. Choose shared or separate settings if your provider supports both.',
   图生视频: 'Image to video',
   '在 {} 下添加一个名称，填入 API 地址和认证方式。':
     'Add a name under {} and fill in the API URL and authentication.',
@@ -747,8 +763,8 @@ export const en: Record<string, string> = {
   'WebDAV 连接已在其他页面更改，草稿已保留。请记录修改后刷新 WebDAV 状态。':
     'The WebDAV connection changed in another tab. Your draft is preserved. Copy your changes before refreshing WebDAV status.',
   清除连接: 'Remove connection',
-  '清除本机连接及已保存的 WebDAV 密码？远端文件和本地媒体配置会保留。':
-    'Remove this local connection and its saved WebDAV password? The remote file and local media configuration will be kept.',
+  '清除本机连接及其登录密码和同步密码？远端文件和本地媒体配置会保留。':
+    'Remove this connection, its saved password and its sync passphrase from this device? The remote file and local media configuration will be kept.',
   'WebDAV 连接': 'WebDAV connection',
   '环境变量 · 只读': 'Environment · Read only',
   已保存到本机: 'Saved locally',
@@ -769,20 +785,63 @@ export const en: Record<string, string> = {
   测试连接: 'Test connection',
   还原连接: 'Reset changes',
   自动同步: 'Automatic sync',
-  自动拉取: 'Auto-pull',
-  自动推送: 'Auto-push',
-  '检查间隔（分钟）': 'Check interval (minutes)',
-  '服务启动、打开控制台和定时检查时比较两端版本。两端都修改时，保留各自的配置。':
-    'Versions are checked at startup, when you open the console and at the interval below. If both copies changed, both are kept.',
-  '间隔可设为 1–1440 分钟。开启推送后，连续保存会在最后一次保存 3 秒后合并上传。':
-    'Enter 1–1440 minutes. Auto-push combines consecutive saves into one upload 3 seconds after the last save.',
+  同步选项: 'Sync options',
+  'WebDAV 已锁定，上传和拉取已暂停。': 'WebDAV is locked. Uploads and downloads are paused.',
+  查看同步设置: 'View sync settings',
+  '解锁 WebDAV 配置': 'Unlock WebDAV configuration',
+  '远端配置和 API 密钥已加密。请输入上传时设置的同步密码。有本地修改时，会先请你核对。':
+    'The remote configuration and API keys are encrypted. Enter the sync passphrase used to upload them. You can review any local changes before syncing.',
+  隐藏密码: 'Hide passphrase',
+  显示密码: 'Show passphrase',
+  在此设备记住密码: 'Remember on this device',
+  '同步密码将保存在本机系统凭据库。': 'The passphrase will be saved in the system credential store.',
+  '仅在当前服务运行期间解锁，重启后需要重新输入密码。':
+    'Unlocked only for this session. Enter the passphrase again after restarting the service.',
+  稍后处理: 'Not now',
+  解锁并同步: 'Unlock and sync',
+  '已解锁，请核对同步状态。': 'Unlocked. Review the sync status.',
+  替换本机同步设置: 'Replace local sync settings',
+  '本机保存的旧同步密码将被移除。请确认已另行保管旧密码，以便读取原有加密文件。':
+    'This removes the previous sync passphrase from this device. Keep a copy of it to read existing encrypted files.',
+  '更换同步密码时，请使用新的远端文件路径。': ' Use a new remote file path when changing your passphrase.',
+  立即同步: 'Sync now',
+  '同步完成。': 'Sync complete.',
+  '请核对同步密码和远端文件的加密格式，再手动同步。':
+    'Check the sync passphrase and remote file encryption format, then sync manually.',
+  '自动重试已停止，请检查连接后点击“立即同步”。':
+    'Automatic retries stopped. Check your connection and select “Sync now”.',
+  '将使用当前同步密码加密配置和 API 密钥。':
+    ' The current sync passphrase will encrypt the configuration and API keys.',
+  '仅会替换普通配置，已加密的远端文件受保护。':
+    ' Only a plain configuration can be replaced. Encrypted files are protected.',
+  '同步密码至少需要 12 个字符。': 'Use at least 12 characters for the sync passphrase.',
+  '两次输入的同步密码不一致。': 'The sync passphrases do not match.',
+  '同步密码不能与 WebDAV 密码相同。': 'Choose a sync passphrase different from your WebDAV password.',
+  '加密同步 API 密钥': 'Sync encrypted API keys',
+  '服务启动或保存连接时检查远端更新，最后一次保存配置 3 秒后合并推送。两端同时修改时保留两份配置。':
+    'Checks for remote changes at service startup and when saving a connection. Changes upload together 3 seconds after the last save. If both copies change, both are kept.',
+  '当前仅自动拉取。': 'Automatic sync currently only pulls. ',
+  '当前仅自动推送。': 'Automatic sync currently only pushes. ',
+  '保留勾选并保存后将启用双向同步。': 'Leave this checked and save to enable two-way sync.',
+  '整个远端文件都会加密。只同步系统凭据库中的接口密钥，不上传环境变量值、WebDAV 密码或同步密码。':
+    'The entire remote file is encrypted. Only API keys from the system credential store are included. Environment values, your WebDAV password and the sync passphrase stay local.',
+  同步密码: 'Sync passphrase',
+  确认同步密码: 'Confirm sync passphrase',
+  '至少 12 个字符': 'At least 12 characters',
+  更改密码时再次输入: 'Repeat if changing',
+  再次输入同步密码: 'Repeat sync passphrase',
+  '请单独保管同步密码。新设备需输入相同密码，遗失后无法解密远端文件。':
+    'Keep the passphrase safe. Other devices need the same passphrase to decrypt the remote file.',
+  '关闭后将移除本机保存的同步密码。远端加密文件仍受保护，请另选路径保存普通配置。':
+    'Turning this off removes the saved passphrase. Use another path for a plain configuration. The encrypted remote file remains protected.',
+  '配置和接口密钥会一起加密。连接信息和素材文件留在本机。':
+    'The configuration and API keys are encrypted together. Connection settings and media stay on this device.',
   '自动同步已关闭，仅手动上传或拉取。': 'Automatic sync is off. Upload or pull manually.',
   '本机没有配置时，保存连接后将自动拉取已有的远端配置。':
     'If there is no local configuration, saving the connection will pull an existing remote copy.',
   'WebDAV 同步冲突，已保留本机和远端配置。': 'WebDAV sync conflict. Both copies have been kept.',
   处理同步冲突: 'Resolve sync conflict',
-  '首次同步请点击“上传到 WebDAV”创建远端文件。':
-    'Select “Upload to WebDAV” to create the remote file for the first sync.',
+  '点击“立即同步”即可创建远端文件。': 'Select “Sync now” to create the remote file.',
   '本机只保留了备份。需要恢复配置时，请手动拉取或还原备份。':
     'Only a backup remains on this device. Pull manually or restore the backup to recover the configuration.',
   '两端已有配置，但没有共同的同步记录。请先选择拉取或上传。':

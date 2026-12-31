@@ -1,3 +1,40 @@
+.unlock-dialog h2,
+.unlock-remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.unlock-dialog h2 svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.unlock-dialog .field-help {
+  margin: 8px 0 14px;
+}
+.unlock-dialog code {
+  font-size: 12px;
+}
+.unlock-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+.unlock-input .icon-btn {
+  width: 42px;
+}
+.unlock-remember {
+  margin-top: 15px;
+  font-size: 14px;
+}
+.unlock-remember input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.unlock-dialog .confirm-actions {
+  flex-wrap: wrap;
+}
 .settings-tabs {
   display: flex;
   gap: 4px;
@@ -123,7 +160,7 @@
 }
 .sync-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 8px;
   margin: 14px 0;
 }
@@ -146,19 +183,8 @@
 .sync-options label:has(:disabled) {
   cursor: default;
 }
-.sync-timing {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-}
-.sync-timing .field {
-  flex: 0 1 165px;
-}
-.sync-timing .field-help {
-  flex: 1 1 185px;
-}
-.sync-timing + .field-help {
+.sync-preferences > .field-help + .field-help,
+.sync-preferences .form-grid {
   margin-top: 12px;
 }
 .sync-history {

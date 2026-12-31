@@ -13,6 +13,8 @@ export async function checkProfiles(
   await capture('new-provider');
   await template.selectOption('mengma');
   assert.equal(await field('API 基础地址').inputValue(), 'https://mengmaai.pro/v1');
+  const mode = field('参考图接口');
+  assert.equal(await mode.inputValue(), 'image_to_image');
   assert.equal(await field('图生图请求路径').inputValue(), 'images/generations');
   await template.selectOption('custom');
   await page.locator('.curl-import summary').click();
@@ -48,6 +50,7 @@ export async function checkProfiles(
   assert.equal(await field('默认模型 ID').inputValue(), 'demo-image');
   assert.equal(await field('API 基础地址').inputValue(), 'https://api.example.test/v1');
   assert.equal(await field('API Key').inputValue(), '');
+  assert.equal(await mode.inputValue(), 'image_to_image');
   assert.equal(await field('图生图请求路径').inputValue(), 'images/generations');
   assert.equal(await field('文生图请求路径').inputValue(), 'images/generations');
   assert.equal(await field('最多参考图数').inputValue(), '1');
@@ -59,6 +62,11 @@ export async function checkProfiles(
   await answerConfirm('放弃修改');
   await template.selectOption('gemini');
   assert.match(await field('API 基础地址').inputValue(), /googleapis/);
+  assert.equal(await mode.inputValue(), 'separate');
+  await mode.selectOption('shared');
+  await answerConfirm('确认共用', false);
+  assert.equal(await mode.inputValue(), 'separate');
+  assert.equal(await field('图片编辑请求路径').inputValue(), await field('图生图请求路径').inputValue());
   assert.equal(await field('最多参考图数').inputValue(), '4');
   await field('最多参考图数').selectOption('2');
   await page.getByText('JSON · 自定义图片模板 · 最多 2 张参考图', { exact: true }).waitFor();
@@ -78,7 +86,19 @@ export async function checkProfiles(
   await field('API 基础地址').fill('https://api.example.test/v1');
   await field('凭据来源').selectOption('env');
   await field('环境变量名').fill('TEST_STUDIO_MEDIA_KEY');
-  await ability('图片编辑').click();
+  await ability('图生图 / 图片编辑').click();
+  assert.equal(await mode.inputValue(), 'shared');
+  assert.equal(await field('图生图 / 图片编辑请求路径').inputValue(), 'images/edits');
+  await mode.selectOption('separate');
+  await field('图片编辑请求路径').fill('images/retouch');
+  assert.equal(await field('图生图请求路径').inputValue(), 'images/edits');
+  await mode.selectOption('shared');
+  await answerConfirm('确认共用');
+  assert.equal(await field('图生图 / 图片编辑请求路径').inputValue(), 'images/edits');
+  await mode.selectOption('edit');
+  await ability('图生图 / 图片编辑').click();
+  await ability('图生图 / 图片编辑').click();
+  assert.equal(await mode.inputValue(), 'edit');
   await page.getByText('https://api.example.test/v1/images/generations', { exact: true }).waitFor();
   await capture('custom-provider');
   await page.setViewportSize({ width: 375, height: 812 });
@@ -88,6 +108,8 @@ export async function checkProfiles(
   await page.getByRole('status').filter({ hasText: '已保存' }).waitFor();
   assert.equal((await readConfig()).profiles.my_api.auth.key_env, 'TEST_STUDIO_MEDIA_KEY');
   assert.equal((await readConfig()).profiles.my_api.images.edit.transport, 'multipart');
+  assert.ok(!(await readConfig()).profiles.my_api.images.from_image);
+  assert.equal(await mode.inputValue(), 'edit');
   await button('添加接口').click();
   await template.selectOption('runway');
   const video = page.getByRole('region', { name: '文生视频参数' });

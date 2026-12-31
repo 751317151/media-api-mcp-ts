@@ -3,6 +3,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { CONFIG_LIMIT } from './config.js';
 import { fail, requireThat } from './errors.js';
 import { localize } from './locale.js';
+import { encryptedFile, type SyncVault } from './webdav-secrets.js';
 import { discard } from './workspace.js';
 
 // 凭据仅用于本次远端请求，不属于同步的媒体配置。
@@ -14,6 +15,9 @@ export type WebDavSettings = {
   connection?: string;
   revision?: string;
   signal?: AbortSignal;
+  vault?: SyncVault;
+  vaultUnavailable?: boolean;
+  environment?: boolean;
 };
 
 export type WebDavRemote = {
@@ -160,20 +164,24 @@ export async function webdavGet(settings: WebDavSettings, ifMatch?: string | nul
   if (!response.ok) failure(response.status);
   try {
     if (ifMatch && strongEtag(response) !== ifMatch) failure(412);
-    const message = '配置超过 4 MiB。';
-    requireThat(Number(response.headers.get('content-length') ?? 0) <= CONFIG_LIMIT, message);
+    // 加密封装含凭据和 Base64 开销，解密后的媒体配置仍单独限制为 4 MiB。
+    const limit = CONFIG_LIMIT * 2;
+    const message = '加密同步文件超过 8 MiB。';
+    requireThat(Number(response.headers.get('content-length') ?? 0) <= limit, message);
     const chunks: Uint8Array[] = [];
     let size = 0;
     if (response.body)
       for await (const chunk of response.body) {
         size += chunk.byteLength;
-        requireThat(size <= CONFIG_LIMIT, message);
+        requireThat(size <= limit, message);
         chunks.push(chunk);
       }
     try {
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+      if (size > CONFIG_LIMIT && !encryptedFile(text)) fail('配置超过 4 MiB。');
       return { text, etag: strongEtag(response) };
-    } catch {
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
       fail('WebDAV 上的配置不是有效的媒体配置。');
     }
   } finally {

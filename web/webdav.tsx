@@ -17,9 +17,11 @@ import { tr } from './i18n.js';
 import { historyChange, savedDays } from './restore.js';
 import { type State, time, type WebDavStatus } from './ui.js';
 import { watchTabs } from './webdav-status.js';
+import { deferredUnlock, deferUnlock, type UnlockAction, UnlockDialog } from './webdav-unlock.js';
 
+type Transfer = 'sync' | 'push' | 'pull';
 export type WebDavAction = (
-  action: 'push' | 'pull',
+  action: Transfer,
   revision: string,
   connectionRevision: string,
   force?: boolean,
@@ -30,21 +32,25 @@ type Address = {
   url: string;
   path: string;
   user: string;
-  auto_pull: boolean;
-  auto_push: boolean;
-  interval_minutes: number;
+  auto_sync: boolean;
+  sync_secrets: boolean;
 };
 type Connection = Address & {
   source: 'none' | 'local' | 'environment';
   revision: string;
   has_password: boolean;
+  has_passphrase: boolean;
+  temporary?: boolean;
+  legacy_direction?: 'push' | 'pull';
   warning?: string;
 };
 type Operation = 'test' | 'save' | 'clear';
 function syncMessage(result: AutoStatus['result'] | undefined) {
   switch (result) {
+    case 'locked':
+      return tr('WebDAV 已锁定，上传和拉取已暂停。');
     case 'first_upload':
-      return tr('首次同步请点击“上传到 WebDAV”创建远端文件。');
+      return tr('点击“立即同步”即可创建远端文件。');
     case 'local_removed':
       return tr('本机只保留了备份。需要恢复配置时，请手动拉取或还原备份。');
     case 'choose':
@@ -57,6 +63,10 @@ function syncMessage(result: AutoStatus['result'] | undefined) {
       return tr('拉取会清理历史记录，请手动拉取并确认保留天数。');
     case 'credentials':
       return tr('接口地址或密钥绑定已变化，请核对远端配置后手动拉取。');
+    case 'secret_error':
+      return tr('请核对同步密码和远端文件的加密格式，再手动同步。');
+    case 'failed':
+      return tr('自动重试已停止，请检查连接后点击“立即同步”。');
     case 'pulled':
       return tr('已自动拉取远端配置。');
     case 'pushed':
@@ -80,6 +90,7 @@ export function WebDavPanel({
   data,
   dirty,
   webdav,
+  unlock,
   autoChanged,
   saving,
   setSaving,
@@ -92,6 +103,7 @@ export function WebDavPanel({
   data: State;
   dirty: boolean;
   webdav: WebDavAction;
+  unlock?: UnlockAction;
   autoChanged: (revision?: string) => void;
   saving: boolean;
   setSaving: (v: boolean) => void;
@@ -100,9 +112,13 @@ export function WebDavPanel({
   onDirty: (v: boolean) => void;
   onPull: () => void;
 }) {
+  const [deferred, setDeferred] = useState(deferredUnlock);
+  const needsPrompt = !!data.auto_sync?.remote?.unlock;
   const [connection, setConnection] = useState<Connection>();
   const [draft, setDraft] = useState<Address>();
   const password = useRef<HTMLInputElement>(null);
+  const passphrase = useRef<HTMLInputElement>(null);
+  const repeated = useRef<HTMLInputElement>(null);
   const [hasInput, setHasInput] = useState(false);
   const [operation, setOperation] = useState<Operation>();
   const [confirm, setConfirm] = useState<ConfirmRequest>();
@@ -122,7 +138,13 @@ export function WebDavPanel({
   const edited = !!draft || hasInput;
   const environment = connection?.source === 'environment';
   const configured = connection && connection.source !== 'none';
-  const automatic = configured && (connection.auto_pull || connection.auto_push);
+  const automatic = configured && connection.auto_sync;
+  const sameTarget =
+    !!connection &&
+    value?.url === connection.url &&
+    value.path === connection.path &&
+    value.user === connection.user;
+  const reusePassphrase = sameTarget && connection?.has_passphrase;
   const auto =
     automatic && connection.revision === data.auto_sync?.connection_revision ? data.auto_sync : undefined;
   const autoRemote = auto?.remote;
@@ -133,9 +155,18 @@ export function WebDavPanel({
     setStatus(autoRemote);
   }, [autoRemote, syncing, stale]);
   useEffect(() => onDirty(edited), [edited, onDirty]);
+  function secretChanged() {
+    setHasInput(!!(password.current?.value || passphrase.current?.value || repeated.current?.value));
+    setWebdavNotice(undefined);
+  }
+  function clearPassphrase() {
+    if (passphrase.current) passphrase.current.value = '';
+    if (repeated.current) repeated.current.value = '';
+  }
   function reset() {
     setDraft(undefined);
     if (password.current) password.current.value = '';
+    clearPassphrase();
     setHasInput(false);
     setWebdavNotice(undefined);
   }
@@ -155,7 +186,7 @@ export function WebDavPanel({
   );
   // 旧连接有修改时保留表单和密码框，直到用户主动放弃。读取中的变更会取消旧请求。
   useEffect(() => {
-    if (!active || (connection && !stale) || edited || operation || syncing) return;
+    if ((!active && !needsPrompt) || (connection && !stale) || edited || operation || syncing) return;
     const abort = new AbortController();
     setLoadError('');
     setReloading(true);
@@ -173,7 +204,7 @@ export function WebDavPanel({
         if (!abort.signal.aborted) setReloading(false);
       });
     return () => abort.abort();
-  }, [active, connection, refresh, stale, edited, operation, syncing]);
+  }, [active, needsPrompt, connection, refresh, stale, edited, operation, syncing]);
   // 连接和本地配置任一改变都需要重新核对。推拉操作的响应已包含远端状态。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅重新核对已保存的连接，不随输入框变化发送请求。
   useEffect(() => {
@@ -184,10 +215,10 @@ export function WebDavPanel({
     }
     const abort = new AbortController();
     statusRead.current = abort;
-    setStatus(undefined);
+    setStatus((previous) => (previous?.unlock ? previous : undefined));
     void request(`/api/webdav?connection_revision=${connection.revision}`, {
       signal: abort.signal,
-      timeoutMs: 35000,
+      timeoutMs: 55000,
     })
       .then((r) => r.json())
       .then((result: WebDavStatus) => {
@@ -218,21 +249,56 @@ export function WebDavPanel({
   }
   function change<K extends keyof Address>(field: K, next: Address[K]) {
     if (!connection || !value) return;
-    const { url, path, user, auto_pull, auto_push, interval_minutes } = value;
-    const changed = { url, path, user, auto_pull, auto_push, interval_minutes, [field]: next };
+    const { url, path, user, auto_sync, sync_secrets } = value;
+    const changed = { url, path, user, auto_sync, sync_secrets, [field]: next };
+    if (field === 'sync_secrets' && !next) {
+      clearPassphrase();
+      secretChanged();
+    }
     const keys = Object.keys(changed) as (keyof Address)[];
     setDraft(keys.some((key) => changed[key] !== connection[key]) ? changed : undefined);
     setWebdavNotice(undefined);
   }
-  async function submit(action: Operation) {
+  async function submit(action: Operation, confirmed = false) {
     if (!connection || !value || busy || environment || stale) return;
     const test = action === 'test';
     const clear = action === 'clear';
+    // 测试只使用 WebDAV 登录信息。同步密码仅在保存时提交给本机服务。
+    const secret = action === 'save' && value.sync_secrets ? passphrase.current?.value : undefined;
+    if (action === 'save' && value.sync_secrets) {
+      const message =
+        (!reusePassphrase || secret) && (!secret || [...secret.trim()].length < 12 || secret.includes('\0'))
+          ? tr('同步密码至少需要 12 个字符。')
+          : secret !== repeated.current?.value
+            ? tr('两次输入的同步密码不一致。')
+            : secret && secret === password.current?.value
+              ? tr('同步密码不能与 WebDAV 密码相同。')
+              : '';
+      if (message) {
+        setWebdavNotice({ text: message, error: true });
+        return;
+      }
+    }
+    if (
+      action === 'save' &&
+      !confirmed &&
+      connection.has_passphrase &&
+      (!value.sync_secrets || secret || !sameTarget)
+    ) {
+      setConfirm({
+        title: tr('替换本机同步设置'),
+        message: tr('本机保存的旧同步密码将被移除。请确认已另行保管旧密码，以便读取原有加密文件。'),
+        confirmLabel: tr('确认更改'),
+        danger: true,
+        onConfirm: () => void submit('save', true),
+      });
+      return;
+    }
     const started = connectionChanges.current;
     setOperation(action);
     setWebdavNotice(undefined);
     try {
-      const { url, path, user, auto_pull, auto_push, interval_minutes } = value;
+      const { url, path, user, auto_sync, sync_secrets } = value;
       const { revision } = connection;
       const response = await request(test ? '/api/webdav/test' : '/api/webdav/settings', {
         method: test ? 'POST' : clear ? 'DELETE' : 'PUT',
@@ -246,9 +312,7 @@ export function WebDavPanel({
                 path,
                 user,
                 revision,
-                auto_pull,
-                auto_push,
-                interval_minutes,
+                ...(test ? {} : { auto_sync, sync_secrets, passphrase: secret || undefined }),
                 password: password.current?.value || undefined,
               },
         ),
@@ -267,7 +331,7 @@ export function WebDavPanel({
       if (started !== connectionChanges.current) return;
       reset();
       setConnection(next);
-      autoChanged(!clear && (next.auto_pull || next.auto_push) ? next.revision : undefined);
+      autoChanged(!clear && next.auto_sync ? next.revision : undefined);
       setStatus(undefined);
       setWebdavNotice(
         next.warning
@@ -284,33 +348,37 @@ export function WebDavPanel({
   function clearConnection() {
     setConfirm({
       title: tr('清除连接'),
-      message: tr('清除本机连接及已保存的 WebDAV 密码？远端文件和本地媒体配置会保留。'),
+      message: tr('清除本机连接及其登录密码和同步密码？远端文件和本地媒体配置会保留。'),
       confirmLabel: tr('清除连接'),
       danger: true,
       onConfirm: () => void submit('clear'),
     });
   }
   // 上传只读取保存过的文件。包括上传期间的编辑，只有确认拉取才放弃草稿。
-  async function runWebdav(action: 'push' | 'pull', force = false, confirmHistory?: string) {
+  async function runWebdav(action: Transfer, force = false, confirmHistory?: string) {
     if (!connection) return;
     const started = connectionChanges.current;
     setSyncing(true);
-    if (action === 'pull') setSaving(true);
+    if (action !== 'push') setSaving(true);
     setWebdavNotice(undefined);
 
     try {
       const next = await webdav(action, data.revision, connection.revision, force, confirmHistory);
-      if (action === 'pull') onPull();
       if (started !== connectionChanges.current) return;
+      if (action === 'pull') onPull();
       setStatus(next.webdav);
       finished.current = next.webdav;
-      setWebdavNotice({
-        text: action === 'push' ? tr('已上传配置到 WebDAV。') : tr('已从 WebDAV 拉取配置。'),
-      });
+      if (action === 'sync') {
+        if (next.webdav?.synced) setWebdavNotice({ text: tr('同步完成。') });
+      } else {
+        setWebdavNotice({
+          text: action === 'push' ? tr('已上传配置到 WebDAV。') : tr('已从 WebDAV 拉取配置。'),
+        });
+      }
     } catch (e) {
       if (started !== connectionChanges.current) return;
       const failure = e as Error & { code?: string };
-      if (action === 'pull' && e instanceof HistoryConfirmation) {
+      if (action !== 'push' && e instanceof HistoryConfirmation) {
         setConfirm({
           title: tr('从 WebDAV 拉取'),
           message:
@@ -320,11 +388,17 @@ export function WebDavPanel({
           danger: true,
           onConfirm: () => void runWebdav('pull', false, e.confirmation),
         });
+      } else if (failure.code === 'webdav_locked') {
+        setManualSync((n) => n + 1);
       } else if (action === 'push' && failure.code === 'webdav_conflict') {
         setStatus((current) => (current ? { ...current, synced: false } : current));
         setConfirm({
           title: tr('远端配置已变化'),
-          message: tr('远端版本无法核实或已被其他设备修改。强制上传会覆盖远端配置，是否继续？'),
+          message:
+            tr('远端版本无法核实或已被其他设备修改。强制上传会覆盖远端配置，是否继续？') +
+            (connection.sync_secrets
+              ? tr('将使用当前同步密码加密配置和 API 密钥。')
+              : tr('仅会替换普通配置，已加密的远端文件受保护。')),
           confirmLabel: tr('强制上传'),
           danger: true,
           onConfirm: () => {
@@ -336,7 +410,7 @@ export function WebDavPanel({
       }
     } finally {
       setSyncing(false);
-      if (action === 'pull') setSaving(false);
+      if (action !== 'push') setSaving(false);
     }
   }
   function confirmWebdav(action: 'push' | 'pull') {
@@ -388,21 +462,64 @@ export function WebDavPanel({
         )}
       </div>
     );
-  const reusePassword =
-    connection.has_password &&
-    value.url === connection.url &&
-    value.path === connection.path &&
-    value.user === connection.user;
-  const result = auto?.result === 'current' || !auto ? statusInfo?.plan : auto.result;
-  const message = syncMessage(result);
+  const reusePassword = sameTarget && connection.has_password;
+  const challenge = (statusInfo ?? autoRemote)?.unlock;
+  const lockKey = challenge ? `${challenge.connection_revision}:${challenge.id}` : '';
+  function postpone(key: string) {
+    setDeferred(key);
+    deferUnlock(key);
+  }
+  const latestPlan = statusInfo?.plan;
+  const result =
+    !auto || auto.result === 'current' || (latestPlan && autoRemote && latestPlan !== autoRemote.plan)
+      ? latestPlan
+      : auto.result;
+  const message = syncMessage(challenge ? 'locked' : (statusInfo?.review ?? result));
   const warning =
     result === 'conflict' ||
     result === 'unverified' ||
     result === 'history' ||
     result === 'credentials' ||
+    result === 'secret_error' ||
+    result === 'failed' ||
     result === 'retry';
   return (
     <section className="webdav-panel" aria-label={tr('WebDAV 同步')}>
+      {challenge && unlock && !edited && !stale && !confirm && !operation && deferred !== lockKey && (
+        <UnlockDialog
+          key={lockKey}
+          challenge={challenge}
+          target={`${connection.url}/${connection.path}`}
+          later={() => postpone(lockKey)}
+          submit={async (passphrase, remember) => {
+            const started = connectionChanges.current;
+            setSaving(true);
+            setSyncing(true);
+            try {
+              const next = (await unlock({
+                passphrase,
+                remember,
+                id: challenge.id,
+                connection_revision: challenge.connection_revision,
+                revision: data.revision,
+              })) as State & { webdav_form: Connection };
+              if (started !== connectionChanges.current) return;
+              postpone('');
+              setStatus(next.webdav);
+              finished.current = next.webdav;
+              setConnection(next.webdav_form);
+              setWebdavNotice(
+                next.webdav_form.warning
+                  ? { text: next.webdav_form.warning, error: true }
+                  : { text: next.webdav?.synced ? tr('同步完成。') : tr('已解锁，请核对同步状态。') },
+              );
+            } finally {
+              setSaving(false);
+              setSyncing(false);
+            }
+          }}
+        />
+      )}
       {active && <ConfirmDialog request={confirm} onClose={() => setConfirm(undefined)} />}
       <form
         className="panel settings-form"
@@ -471,10 +588,7 @@ export function WebDavPanel({
                     maxLength={4096}
                     autoComplete="new-password"
                     placeholder={reusePassword ? tr('留空沿用已保存的密码') : tr('匿名访问可留空')}
-                    onInput={(e) => {
-                      setHasInput(!!e.currentTarget.value);
-                      setWebdavNotice(undefined);
-                    }}
+                    onInput={secretChanged}
                   />
                 </label>
                 <p className="field-help wide">
@@ -484,55 +598,99 @@ export function WebDavPanel({
               </>
             )}
           </div>
-          <section className="sync-preferences" aria-label={tr('自动同步')}>
-            <h3>{tr('自动同步')}</h3>
-            <p className="field-help">
-              {tr('服务启动、打开控制台和定时检查时比较两端版本。两端都修改时，保留各自的配置。')}
-            </p>
+          <section className="sync-preferences" aria-label={tr('同步选项')}>
+            <h3>{tr('同步选项')}</h3>
             <div className="sync-options">
               <label>
                 <input
                   type="checkbox"
-                  checked={value.auto_pull}
-                  onChange={(e) => change('auto_pull', e.target.checked)}
+                  checked={value.auto_sync}
+                  onChange={(e) => change('auto_sync', e.target.checked)}
                 />
-                <CloudDownload size={16} />
-                {tr('自动拉取')}
+                <RefreshCw size={16} />
+                {tr('自动同步')}
               </label>
               <label>
                 <input
                   type="checkbox"
-                  checked={value.auto_push}
-                  onChange={(e) => change('auto_push', e.target.checked)}
+                  checked={value.sync_secrets}
+                  onChange={(e) => change('sync_secrets', e.target.checked)}
                 />
-                <CloudUpload size={16} />
-                {tr('自动推送')}
+                <KeyRound size={16} />
+                {tr('加密同步 API 密钥')}
               </label>
             </div>
-            <div className="sync-timing">
-              <Field
-                label={tr('检查间隔（分钟）')}
-                type="number"
-                required
-                min={1}
-                max={1440}
-                step={1}
-                value={Number.isFinite(value.interval_minutes) ? value.interval_minutes : ''}
-                set={(v) => change('interval_minutes', v ? Number(v) : Number.NaN)}
-              />
+            <p className="field-help">
+              {value.auto_sync
+                ? tr(
+                    '服务启动或保存连接时检查远端更新，最后一次保存配置 3 秒后合并推送。两端同时修改时保留两份配置。',
+                  )
+                : tr('自动同步已关闭，仅手动上传或拉取。')}
+            </p>
+            {connection.legacy_direction && value.auto_sync && (
               <p className="field-help">
-                {value.auto_pull || value.auto_push
-                  ? tr('间隔可设为 1–1440 分钟。开启推送后，连续保存会在最后一次保存 3 秒后合并上传。')
-                  : tr('自动同步已关闭，仅手动上传或拉取。')}
+                {connection.legacy_direction === 'pull' ? tr('当前仅自动拉取。') : tr('当前仅自动推送。')}
+                {!environment && tr('保留勾选并保存后将启用双向同步。')}
               </p>
-            </div>
-            {value.auto_pull && !data.config && !data.backup && (
+            )}
+            {value.auto_sync && !data.config && !data.backup && !environment && (
               <p className="field-help">{tr('本机没有配置时，保存连接后将自动拉取已有的远端配置。')}</p>
+            )}
+            {connection.temporary && (
+              <p className="field-help">{tr('仅在当前服务运行期间解锁，重启后需要重新输入密码。')}</p>
+            )}
+            {value.sync_secrets && (
+              <>
+                <p className="field-help">
+                  {tr(
+                    '整个远端文件都会加密。只同步系统凭据库中的接口密钥，不上传环境变量值、WebDAV 密码或同步密码。',
+                  )}
+                </p>
+                {!environment && (
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>{tr('同步密码')}</span>
+                      <input
+                        type="password"
+                        ref={passphrase}
+                        autoComplete="new-password"
+                        maxLength={256}
+                        placeholder={reusePassphrase ? tr('留空沿用已保存的密码') : tr('至少 12 个字符')}
+                        onInput={secretChanged}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{tr('确认同步密码')}</span>
+                      <input
+                        type="password"
+                        ref={repeated}
+                        autoComplete="new-password"
+                        maxLength={256}
+                        placeholder={reusePassphrase ? tr('更改密码时再次输入') : tr('再次输入同步密码')}
+                        onInput={secretChanged}
+                      />
+                    </label>
+                    <p className="field-help wide">
+                      {tr('请单独保管同步密码。新设备需输入相同密码，遗失后无法解密远端文件。')}
+                      {tr('更换同步密码时，请使用新的远端文件路径。')}
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+            {connection.sync_secrets && !value.sync_secrets && (
+              <p className="field-help" role="status">
+                {tr('关闭后将移除本机保存的同步密码。远端加密文件仍受保护，请另选路径保存普通配置。')}
+              </p>
             )}
           </section>
           {!environment && (
             <div className="button-row settings-actions">
-              <button type="submit" className="primary" disabled={!edited || !value.url.trim()}>
+              <button
+                type="submit"
+                className="primary"
+                disabled={(!edited && !connection.legacy_direction) || !value.url.trim()}
+              >
                 <Check size={16} />
                 {tr('保存 WebDAV 设置')}
               </button>
@@ -571,7 +729,11 @@ export function WebDavPanel({
       <aside className="panel webdav-info">
         <p className="eyebrow">WEBDAV SYNC</p>
         <h2>{tr('同步状态')}</h2>
-        <p className="field-help">{tr('只同步已保存的媒体配置。连接信息、系统凭据和素材文件留在本机。')}</p>
+        <p className="field-help">
+          {connection.sync_secrets
+            ? tr('配置和接口密钥会一起加密。连接信息和素材文件留在本机。')
+            : tr('只同步已保存的媒体配置。连接信息、系统凭据和素材文件留在本机。')}
+        </p>
         {configured ? (
           <>
             <p className="config-path">
@@ -630,10 +792,32 @@ export function WebDavPanel({
             </dl>
             {edited && <p className="field-help">{tr('请先保存或还原连接，再执行同步。')}</p>}
             <div className="sync-actions">
+              {challenge && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || stale || edited}
+                  onClick={() => postpone('')}
+                >
+                  <KeyRound size={16} />
+                  {tr('解锁 WebDAV 配置')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={
+                  busy || stale || edited || !!challenge || (!data.config && statusInfo?.exists === false)
+                }
+                onClick={() => void runWebdav('sync')}
+              >
+                <RefreshCw size={16} />
+                {tr('立即同步')}
+              </button>
               <button
                 type="button"
                 className="secondary"
-                disabled={busy || stale || edited || !data.config}
+                disabled={busy || stale || edited || !!challenge || !data.config}
                 onClick={() => confirmWebdav('push')}
               >
                 <CloudUpload size={16} />
@@ -642,7 +826,7 @@ export function WebDavPanel({
               <button
                 type="button"
                 className="secondary"
-                disabled={busy || stale || edited || statusInfo?.exists === false}
+                disabled={busy || stale || edited || !!challenge || statusInfo?.exists === false}
                 onClick={() => confirmWebdav('pull')}
               >
                 <CloudDownload size={16} />

@@ -21,8 +21,9 @@ import {
   type Document,
   type Draft,
   editDraft,
+  formActions,
+  formLabel,
   getOperation,
-  labels,
   normalizedBase,
   type Profile,
   removeProfile,
@@ -43,7 +44,7 @@ function RequestPreview({ draft, base }: { draft: Draft; base: string }) {
         {tr('请求预览')}
       </h3>
       <div className="endpoint-list">
-        {draft.active.map((a) => {
+        {formActions(draft).map((a) => {
           const Icon = operationIcon(a);
           const op = getOperation(draft.profile, a);
           const url = routePreview(draft.profile, a, base);
@@ -52,10 +53,10 @@ function RequestPreview({ draft, base }: { draft: Draft; base: string }) {
               <span className="route-pin">
                 <Icon size={15} />
               </span>
-              <strong>{labels[a]}</strong>
+              <strong>{formLabel(draft, a)}</strong>
               <span className="http-method">POST</span>
               <code>{url || `…/${op?.path || routes[a][2]}`}</code>
-              {a === 'image_to_image' && op && (
+              {(a === 'image_to_image' || a === 'edit') && op && (
                 <code className="reference-format">{referenceSummary(op)}</code>
               )}
               {op?.poll && <code className="get-path">GET {op.poll.path}</code>}
@@ -406,7 +407,7 @@ export function VisualProfiles({
                 secret={secret}
                 secretVersion={secretVersion}
               >
-                <Capabilities draft={draft} change={change} />
+                <Capabilities draft={draft} change={change} confirm={setConfirm} />
               </ModelCatalog>
             </>
           )}

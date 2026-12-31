@@ -250,7 +250,8 @@ describe('console WebDAV sync', () => {
     expect(await push.json()).toEqual({
       error: '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。',
     });
-    const bad = await send('/api/webdav', 'POST', { action: 'sync', revision });
+    expect((await send('/api/webdav', 'POST', { action: 'sync', revision })).status).toBe(400);
+    const bad = await send('/api/webdav', 'POST', { action: 'unknown', revision });
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: 'WebDAV 请求格式无效。' });
   });
@@ -420,12 +421,14 @@ describe('console WebDAV sync', () => {
       send('/api/webdav', 'POST', { revision, action, force });
     expect((await (await post('pull')).json()).webdav.synced).toBe(false);
     expect((await post('push')).status).toBe(409);
-    expect((await post('push', true)).status).toBe(200);
-    expect(dav.state.puts[0]?.ifMatch).toBe('*');
+    expect(await (await post('push', true)).json()).toMatchObject({ code: 'webdav_unverified' });
+    expect(dav.state.puts).toHaveLength(0);
     expect((await post('push')).status).toBe(409);
     const weak = await davServer({ text });
     weak.state.etag = 'W/"1"';
     process.env.MEDIA_API_WEBDAV_URL = weak.url;
+    expect((await post('push', true)).status).toBe(409);
+    expect(weak.state.puts).toHaveLength(0);
     expect((await (await post('pull')).json()).webdav.synced).toBe(false);
     expect((await post('push')).status).toBe(409);
   });

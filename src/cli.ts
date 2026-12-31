@@ -249,6 +249,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
               'PATH',
               'USER',
               'PASSWORD',
+              'AUTO_SYNC',
               'AUTO_PULL',
               'AUTO_PUSH',
               'INTERVAL_MINUTES',
@@ -329,7 +330,22 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           'This profile does not use the OS credential store.',
         );
         await setSecret(name, profile, await secretPrompt(name));
-        console.log('Stored in OS credentials. No API request made.');
+        console.log('Stored in OS credentials. No provider request made.');
+        const path = configPath();
+        const form = await (await import('./core/webdav-settings.js'))
+          .webdavForm(path)
+          .catch(() => undefined);
+        if (form?.sync_secrets && form.auto_push) {
+          const { WebDavAutoSync } = await import('./webdav-auto.js');
+          const auto = new WebDavAutoSync(path);
+          try {
+            await auto.check('save');
+            const result = auto.status?.result;
+            console.log('WebDAV:', result === 'retry' ? 'not synced, check the console' : result);
+          } finally {
+            auto.stop();
+          }
+        }
         break;
       }
       case 'self-test':

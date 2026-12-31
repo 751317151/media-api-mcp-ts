@@ -9,22 +9,30 @@ import {
   isImageArray,
   maxInputImages,
 } from '../src/core/capabilities.js';
+import type { ConfirmRequest } from './confirm.js';
 import { tr } from './i18n.js';
 import { ModelField } from './models.js';
 import {
   type Auth,
   actions,
   type Draft,
+  differentReferences,
   envName,
+  formActions,
+  formLabel,
   getOperation,
   labels,
   type Op,
   type Poll,
   type Profile,
+  type ReferenceMode,
+  referenceMode,
   routes,
   setImageFormat,
+  setReferenceMode,
   toggleAction,
-  updateOperation,
+  toggleReferences,
+  updateDraftOperation,
 } from './profile.js';
 
 export const icons = { images: Image, videos: Video, audio: Volume2 };
@@ -414,18 +422,20 @@ function ReferenceFields({ op, change }: { op: Op; change: (patch: Partial<Op>) 
 function OperationFields({
   p,
   a,
+  name,
   op,
   change,
 }: {
   p: Profile;
   a: Action;
+  name: string;
   op: Op;
   change: (v: Partial<Op>) => void;
 }) {
   const Icon = operationIcon(a);
   const lastPoll = useRef<Poll | null>(null);
   const patchResult = (v: Op['result']) => change({ result: { ...op.result, ...v } });
-  const name = labels[a];
+  const reference = a === 'image_to_image' || a === 'edit';
   const imageInput = acceptsImages(a);
   return (
     <section className="operation" aria-label={tr('{}参数', name)}>
@@ -449,14 +459,14 @@ function OperationFields({
           set={(model) => change({ model: model || undefined })}
         />
       </div>
-      {a === 'image_to_image' && <ReferenceFields op={op} change={change} />}
+      {reference && <ReferenceFields op={op} change={change} />}
       <details className="extra">
         <summary>
           <ChevronDown size={15} />
           {op.poll ? tr('异步轮询') : tr('同步返回')} {tr('· 请求与结果设置')}
         </summary>
         <div className="form-grid">
-          {a !== 'image_to_image' && !op.image_encoding && (
+          {!reference && !op.image_encoding && (
             <Choice
               label={tr('请求格式')}
               value={op.transport ?? 'json'}
@@ -483,7 +493,7 @@ function OperationFields({
               change({ models: models.length ? models : undefined });
             }}
           />
-          {imageInput && a !== 'image_to_image' && op.transport === 'multipart' && (
+          {imageInput && !reference && op.transport === 'multipart' && (
             <Field
               wide
               label={tr('图片字段名')}
@@ -529,7 +539,7 @@ function OperationFields({
               '仅在服务商支持时启用。Agent 提供 request_id 后，首次生成会发送派生键，提交失败不会自动重发。',
             )}
           </p>
-          {op.body && a !== 'image_to_image' && (
+          {op.body && !reference && (
             <p className="field-help wide">
               {tr('此接口有自定义请求模板，表单会保留它。可在接口 JSON 中调整字段映射。')}
             </p>
@@ -560,10 +570,33 @@ function OperationFields({
   );
 }
 
-export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draft) => void }) {
+export function Capabilities({
+  draft,
+  change,
+  confirm,
+}: {
+  draft: Draft;
+  change: (d: Draft) => void;
+  confirm: (request: ConfirmRequest) => void;
+}) {
   const { active, profile: p } = draft;
   const update = (v: Partial<Profile>) => change({ ...draft, profile: { ...p, ...v } });
   const groups = active.map((a) => routes[a][0]);
+  const mode = referenceMode(draft);
+  function chooseMode(next: ReferenceMode) {
+    const apply = () => change(setReferenceMode(draft, next));
+    if (next !== 'shared' || !differentReferences(p)) return apply();
+    confirm({
+      title: tr('共用参考图接口'),
+      message: tr(
+        '两项配置不同。将用{}的路径、模型和请求设置替换{}的原有配置，保存接口后生效。',
+        mode === 'edit' ? labels.edit : labels.image_to_image,
+        mode === 'edit' ? labels.image_to_image : labels.edit,
+      ),
+      confirmLabel: tr('确认共用'),
+      onConfirm: apply,
+    });
+  }
   return (
     <>
       <fieldset className="capability-set" aria-label={tr('媒体能力')}>
@@ -571,29 +604,55 @@ export function Capabilities({ draft, change }: { draft: Draft; change: (d: Draf
           {tr('媒体能力')} <small>{tr('可多选')}</small>
         </legend>
         {actions.map((a) => {
+          if (a === 'edit') return null;
+          const reference = a === 'image_to_image';
           const Icon = operationIcon(a);
           return (
             <button
               type="button"
               key={a}
-              aria-pressed={active.includes(a)}
-              onClick={() => change(toggleAction(draft, a))}
+              className={reference ? 'reference-action' : undefined}
+              aria-pressed={reference ? !!mode : active.includes(a)}
+              onClick={() => change(reference ? toggleReferences(draft) : toggleAction(draft, a))}
             >
               <Icon size={14} />
-              {labels[a]}
+              {reference ? tr('图生图 / 图片编辑') : labels[a]}
             </button>
           );
         })}
       </fieldset>
-      {active.map((a) => {
+      {mode && (
+        <div className="form-grid reference-mode">
+          <Choice
+            label={tr('参考图接口')}
+            value={mode}
+            set={chooseMode}
+            options={{
+              shared: tr('共用接口'),
+              separate: tr('单独配置图片编辑接口'),
+              image_to_image: tr('仅图生图'),
+              edit: tr('仅图片编辑'),
+            }}
+          />
+          <p className="field-help">
+            {mode === 'shared'
+              ? tr('两项能力共用下方设置。若服务商只支持其中一项，请单独选择。')
+              : mode === 'separate'
+                ? tr('两项能力各自设置。路径相同时也可以使用不同的模型和上传格式。')
+                : tr('仅启用所选能力。确认服务商支持两项能力后，再选择共用或单独配置。')}
+          </p>
+        </div>
+      )}
+      {formActions(draft).map((a) => {
         const op = getOperation(p, a);
         return op ? (
           <OperationFields
             key={a}
             p={p}
             a={a}
+            name={formLabel(draft, a)}
             op={op}
-            change={(patch) => update(updateOperation(p, a, patch))}
+            change={(patch) => change(updateDraftOperation(draft, a, patch))}
           />
         ) : null;
       })}

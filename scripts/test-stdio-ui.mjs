@@ -46,14 +46,13 @@ export async function checkStdio({ root, config, calls }, { base, dummy, output,
     await invoke('media_set_asset_tags', { asset_id: result.media[0].asset_id, tags: ['选片'] });
     assert.deepEqual(await readFile(result.files[0]), await readFile(join(output, name)));
     assert.deepEqual(calls, ['POST /v1/images/generations', 'GET /v1/jobs/bridge']);
-    const refs = await invoke('media_list_models', {
-      profile: 'form_bridge',
-      capability: 'image_to_image',
-    });
-    assert.deepEqual(
-      refs.models.map((m) => [m.model, m.max_input_images]),
-      [['image-photo-v3', 3]],
-    );
+    for (const capability of ['image_to_image', 'edit']) {
+      const refs = await invoke('media_list_models', { profile: 'form_bridge', capability });
+      assert.deepEqual(
+        refs.models.map((m) => [m.capability, m.model, m.max_input_images]),
+        [[capability, 'image-photo-v3', 3]],
+      );
+    }
     const excessive = await client.callTool({
       name: 'media_generate_image',
       arguments: { prompt: 'do not submit', images: Array(4).fill(`art_source/images/${name}`) },

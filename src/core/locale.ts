@@ -51,6 +51,30 @@ const en: Record<string, string> = {
   '请检查 WebDAV 自动同步开关和检查间隔。': 'Check the WebDAV automatic sync options and interval.',
   'WebDAV 地址不能包含用户名、密码、查询参数或片段；远程地址须使用 HTTPS。':
     'The WebDAV URL must not contain credentials, query parameters or fragments; remote hosts require HTTPS.',
+  '远端配置已加密，请在控制台解锁后再同步。':
+    'Unlock the encrypted remote file in the console before syncing.',
+  '环境变量连接仅支持临时解锁。': 'Environment connections can only be unlocked for this session.',
+  '远端缺少强 ETag，无法安全覆盖。请使用新的远端文件路径。':
+    'The server did not provide a strong ETag. Choose a new file path to avoid overwriting another version.',
+  '远端文件已变化，请刷新 WebDAV 状态后重新解锁。':
+    'The remote file changed. Refresh WebDAV status and unlock it again.',
+  '本机已有不同的 API 密钥，请核对后手动拉取。':
+    'A different API key already exists locally. Review it before pulling manually.',
+  '同步密码至少需要 12 个字符。': 'Use at least 12 characters for the sync passphrase.',
+  '首次启用或更改连接时，请输入独立的同步密码。':
+    'Enter a separate sync passphrase when enabling encryption or changing connections.',
+  '同步密码不能与 WebDAV 密码相同。': 'Choose a sync passphrase different from your WebDAV password.',
+  '请先开启加密同步。': 'Enable encrypted sync first.',
+  '加密同步文件超过 8 MiB。': 'The encrypted sync file exceeds 8 MiB.',
+  '无法读取同步密码，请重新输入并保存。': 'Cannot access the sync passphrase. Enter it again and save.',
+  '连接已更新，但未能清除系统凭据库中的旧同步密码。':
+    'The connection was updated but the old sync passphrase could not be removed from the system credential store.',
+  '配置或 API 密钥超过加密同步大小限制。':
+    'The configuration or API keys exceed the encrypted sync size limit.',
+  '无法读取本机 API 密钥，已暂停加密同步。':
+    'Encrypted sync paused because local API keys could not be read.',
+  '无法解密 WebDAV 文件，请检查同步密码、加密设置和远端文件。':
+    'Cannot decrypt the WebDAV file. Check the sync passphrase, encryption settings and remote file.',
   'WebDAV 路径无效。': 'Invalid WebDAV path.',
   '请同时设置 MEDIA_API_WEBDAV_USER 和 MEDIA_API_WEBDAV_PASSWORD。':
     'Set MEDIA_API_WEBDAV_USER and MEDIA_API_WEBDAV_PASSWORD together.',

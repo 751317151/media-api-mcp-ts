@@ -52,6 +52,7 @@ try {
     'dist/core/json-worker.js',
     'dist/core/loopback.js',
     'dist/webdav-auto.js',
+    'dist/core/webdav-secrets.js',
     'dist/web/index.html',
   ])
     assert.ok(

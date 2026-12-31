@@ -50,7 +50,7 @@ node dist/cli.js doctor
 
 ## 4. 检查迁移结果
 
-- 导入旧配置后不会自动开启图生图。进入“接口配置”，编辑支持参考图的接口并勾选“图生图”，核对上传路径、模型和图片格式，保存后使用 `media_list_models` 查询 `{"capability":"image_to_image"}`。已有图片编辑仍走 `images.edit`。多接口可以单独设置 `defaults.image_to_image`。详见[图生图的参考图格式](providers.md#图生图的参考图格式)。
+- 导入旧配置后不会自动开启图生图。进入“接口配置”，编辑支持参考图的接口并选择“图生图 / 图片编辑”，根据协议选择“共用接口”或“单独配置图片编辑接口”，核对上传路径、模型和图片格式，保存后使用 `media_list_models` 查询 `{"capability":"image_to_image"}`。已有图片编辑仍走 `images.edit`。多接口可以单独设置 `defaults.image_to_image`。详见[图生图的参考图格式](providers.md#图生图的参考图格式)。
 - 重新连接，确认服务列出 20 个工具。调用 `media_status` 时传真实的项目根目录，核对输出路径与原配置相同。随后使用 `media_list_models` 核对模型名、默认路由和已配置凭据。
 - 如果希望保留现有图片接口并添加音视频，可以运行 `node dist/cli.js console --root "D:/Projects/MyGame"`，进入“接口配置”，点击“添加接口”，依次选择 Runway 和 ElevenLabs 预设并分别保存。表单默认使用系统凭据库。如果选择环境变量，保存后重新生成客户端配置以同步变量名。“系统设置 → 高级 JSON”中添加的预设使用环境变量。
 - 在多个配置支持同一操作时，使用 `defaults` 明确指定选择。例如给 `video` 和 `image_video` 绑定 `runway`，给 `speech`、`audio`、`music` 绑定 `elevenlabs`。在不确定模型或路由时先传明确的 `profile`。

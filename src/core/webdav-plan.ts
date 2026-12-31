@@ -1,6 +1,7 @@
 import type { WebDavRemote, WebDavSettings, WebDavSync } from './webdav.js';
 
 export type WebDavPlan =
+  | 'locked'
   | 'empty'
   | 'first_upload'
   | 'local_removed'
@@ -17,12 +18,26 @@ export type WebDavStatus = Partial<WebDavRemote> & {
   synced?: boolean;
   error?: string;
   plan?: WebDavPlan;
+  unlock?: { id: string; connection_revision: string; can_remember: boolean };
+  review?: 'history' | 'credentials';
   local_revision?: string;
+  // 加密同步时，包含本机凭据变化的修订号与配置文件修订号分开校验。
+  sync_revision?: string;
   synced_at?: number;
   last_action?: 'push' | 'pull';
 };
 export type AutoStatus = {
-  result: WebDavPlan | 'checking' | 'scheduled' | 'pulled' | 'pushed' | 'retry' | 'history' | 'credentials';
+  result:
+    | WebDavPlan
+    | 'checking'
+    | 'scheduled'
+    | 'pulled'
+    | 'pushed'
+    | 'retry'
+    | 'history'
+    | 'credentials'
+    | 'failed'
+    | 'secret_error';
   checked_at?: number;
   retry_at?: number;
   connection_revision?: string;
