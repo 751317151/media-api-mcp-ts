@@ -104,6 +104,7 @@ export class TaskStore {
           'CREATE INDEX IF NOT EXISTS receipt_owners ON receipts(scope,created) WHERE pid IS NOT NULL;' +
           'CREATE TABLE IF NOT EXISTS history (id TEXT PRIMARY KEY,scope TEXT NOT NULL,created INTEGER NOT NULL,profile TEXT,action TEXT,status TEXT,requested INTEGER,saved INTEGER DEFAULT 0,estimated_usd REAL);' +
           'CREATE TABLE IF NOT EXISTS history_meta (id TEXT PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,model TEXT,price_source TEXT);' +
+          'CREATE TABLE IF NOT EXISTS image_prompts (run TEXT PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,protected BLOB NOT NULL);' +
           'CREATE INDEX IF NOT EXISTS recent_history ON history(scope,created);' +
           'CREATE TABLE IF NOT EXISTS history_epoch (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL);' +
           'CREATE TABLE IF NOT EXISTS submissions (key TEXT PRIMARY KEY,digest TEXT NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL);' +
@@ -200,10 +201,15 @@ export class TaskStore {
   }
   pruneHistory(days: number) {
     const cutoff = days ? Date.now() - days * 86400000 : Number.MAX_SAFE_INTEGER;
-    return this.transaction(() => {
+    const { epoch, removed } = this.transaction(() => {
       // Invalidate even sessions that haven't received a provider response or created a run yet.
       if (!days)
         this.db.exec('INSERT INTO history_epoch VALUES(1,1) ON CONFLICT(id) DO UPDATE SET epoch=epoch+1');
+      const removed = this.db
+        .prepare(
+          'DELETE FROM image_prompts WHERE run IN (SELECT id FROM history WHERE created<=?) RETURNING protected',
+        )
+        .all(cutoff);
       this.db.prepare('DELETE FROM history WHERE created<=?').run(cutoff);
       this.db.prepare('UPDATE request_runs SET keep_files=0 WHERE keep_files=1 AND created<=?').run(cutoff);
       this.db
@@ -214,8 +220,10 @@ export class TaskStore {
           'DELETE FROM request_runs WHERE guard IS NULL AND created<=? AND NOT EXISTS (SELECT 1 FROM request_receipts WHERE run=request_runs.id)',
         )
         .run(cutoff);
-      return this.historyEpoch();
+      return { epoch: this.historyEpoch(), removed };
     });
+    for (const row of removed) releaseProtected(row.protected as Uint8Array);
+    return epoch;
   }
   // Claim before the POST. Even a process crash must leave a duplicate guard behind.
   reserve(root: string, requestId: string, digest: string) {

@@ -268,7 +268,7 @@ export function Activity(props: ActivityProps) {
   const budget = data.config?.budget;
   return (
     <>
-      <Heading overline="WORKSPACE / ACTIVITY" title={tr('任务与用量')}>
+      <Heading title={tr('任务与用量')}>
         {tr('查看当前工作区的待恢复任务和提交记录。费用来自本地配置，仅供估算。')}
       </Heading>
       <div className="summary-strip">

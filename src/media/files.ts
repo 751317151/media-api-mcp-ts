@@ -16,7 +16,10 @@ export interface FileInfo {
   width?: number;
   height?: number;
 }
-export async function inspectImage(data: Buffer, preview = false): Promise<FileInfo> {
+export async function inspectImage(
+  data: Buffer,
+  preview: boolean | 'thumbnail' = false,
+): Promise<FileInfo> {
   requireThat(data.length > 0 && data.length <= IMAGE_LIMIT, 'Empty or oversized image.');
   try {
     // Reject unsupported formats before decoding, including SVG and animated images.
@@ -49,7 +52,18 @@ export async function inspectImage(data: Buffer, preview = false): Promise<FileI
       height: meta.height,
     };
     // Force a full decode even when the caller disabled preview.
-    if (preview)
+    if (preview === 'thumbnail') {
+      // 缩略图按 EXIF 方向显示，宽高也要与浏览器中看到的原图一致。
+      if (meta.orientation && meta.orientation >= 5 && meta.orientation <= 8)
+        [info.width, info.height] = [meta.height, meta.width];
+      info.preview = (
+        await img
+          .rotate()
+          .resize({ width: 520, height: 900, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 82 })
+          .toBuffer()
+      ).toString('base64');
+    } else if (preview)
       info.preview = (
         await img
           .rotate()

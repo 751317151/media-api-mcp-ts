@@ -8,10 +8,12 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { loadConfig } from '../src/core/config.js';
 import { listenLoopback } from '../src/core/loopback.js';
 import type { Network } from '../src/core/transport.js';
 import { Gateway } from '../src/gateway.js';
 import { httpServer } from '../src/server.js';
+import { provenance } from '../src/tasks/provenance.js';
 import { TaskStore, taskPath } from '../src/tasks/store.js';
 import { importedDraft, parseCurl } from '../web/curl.js';
 import { saveDraft } from '../web/profile.js';
@@ -536,7 +538,11 @@ describe('offline discovery and paid-call preflight', () => {
       b = await make();
     const privateName = 'PRIVATE_UPLOAD.png';
     await writeFile(join(root, privateName), png);
-    const output = await make({ images: [b.asset_id, privateName, a.relative_path, b.asset_id] });
+    const editPrompt = 'PRIVATE_REMIX\n参考图的色调';
+    const output = await make({
+      prompt: editPrompt,
+      images: [b.asset_id, privateName, a.relative_path, b.asset_id],
+    });
     const source = async (asset_id: string) =>
       (await call('media_get_asset', { asset_id })).structuredContent?.provenance;
     expect(await source(a.asset_id)).toMatchObject({ status: 'known', inputs: [], capability: 'image' });
@@ -555,7 +561,16 @@ describe('offline discovery and paid-call preflight', () => {
     });
     expect(JSON.stringify(info)).not.toContain('PRIVATE_');
     expect((await readFile(taskPath(config))).toString()).not.toContain('PRIVATE_');
+    const details = async (asset: string) =>
+      provenance(config, root, await loadConfig(config), asset, true);
+    expect(await details(a.asset_id)).toMatchObject({ prompt: 'PRIVATE_PROMPT' });
+    expect(await details(output.asset_id)).toMatchObject({ prompt: editPrompt });
+    const key = process.env.MEDIA_API_TASK_KEY;
+    vi.stubEnv('MEDIA_API_TASK_KEY', randomBytes(32).toString('base64'));
+    expect(await details(output.asset_id)).toEqual(info);
+    vi.stubEnv('MEDIA_API_TASK_KEY', key);
     const history = async () => (await call('media_history')).structuredContent?.items;
+    expect(JSON.stringify(await history())).not.toContain('PRIVATE_');
     expect(await history()).toMatchObject([
       { id: (info as { history_id: string }).history_id, assets: [{ asset_id: output.asset_id }] },
       { assets: [{ asset_id: b.asset_id }] },
@@ -565,6 +580,7 @@ describe('offline discovery and paid-call preflight', () => {
     await unlink(b.path);
     await writeFile(b.path, png);
     expect(await source(b.asset_id)).toEqual({ status: 'unknown' });
+    expect(await details(b.asset_id)).toEqual({ status: 'unknown' });
     expect(await source(output.asset_id)).toMatchObject({
       inputs: [
         { type: 'unavailable' },
@@ -577,6 +593,7 @@ describe('offline discovery and paid-call preflight', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 86400000);
     try {
       expect(await source(output.asset_id)).toEqual({ status: 'unknown' });
+      expect(await details(output.asset_id)).toEqual({ status: 'unknown' });
       expect(await history()).toEqual([]);
     } finally {
       clock.mockRestore();
@@ -584,6 +601,14 @@ describe('offline discovery and paid-call preflight', () => {
     cfg.history_days = 0;
     await save();
     expect(await source(output.asset_id)).toEqual({ status: 'unknown' });
+    expect(await details(output.asset_id)).toEqual({ status: 'unknown' });
+    const store = new TaskStore(config);
+    try {
+      store.pruneHistory(0);
+      expect(store.db.prepare('SELECT COUNT(*) AS count FROM image_prompts').get()?.count).toBe(0);
+    } finally {
+      store.close();
+    }
     expect(calls).toHaveLength(3);
   });
   it('hides history immediately when disabled and never creates a project database for reads', async () => {

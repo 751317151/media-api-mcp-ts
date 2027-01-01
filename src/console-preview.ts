@@ -146,17 +146,30 @@ export function createPreviews(root: string, config: string) {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     await streamMedia(req, res, grant, grant);
   }
-  async function preview(req: IncomingMessage, res: ServerResponse, kind: Medium, name: string) {
+  async function preview(
+    req: IncomingMessage,
+    res: ServerResponse,
+    kind: Medium,
+    name: string,
+    view?: string | null,
+  ) {
     const { file, st } = await locate(kind, name);
     if (kind === 'image') {
       requireThat(st.size <= IMAGE_LIMIT, '图片超过 24 MiB，无法预览。');
       const original = await readFile(file);
-      const info = await inspectImage(original, true);
-      requireThat(info.preview, unavailable);
-      const jpeg = Buffer.from(info.preview, 'base64');
-      res.setHeader('X-Image-Revision', createHash('sha256').update(original).digest('hex'));
-      const range = rangeHeaders(req, res, jpeg.length, 'image/jpeg');
-      if (range) res.end(jpeg.subarray(range.start, range.end + 1));
+      const thumb = view === 'thumbnail';
+      const full = view === 'full';
+      const info = await inspectImage(original, thumb ? 'thumbnail' : !full);
+      requireThat(full || info.preview, unavailable);
+      const bytes = full ? original : Buffer.from(info.preview ?? '', 'base64');
+      const mime = full ? info.mime : thumb ? 'image/webp' : 'image/jpeg';
+      if (!thumb) res.setHeader('X-Image-Revision', createHash('sha256').update(original).digest('hex'));
+      if (thumb) {
+        res.setHeader('X-Image-Width', String(info.width));
+        res.setHeader('X-Image-Height', String(info.height));
+      }
+      const range = rangeHeaders(req, res, bytes.length, mime);
+      if (range) res.end(bytes.subarray(range.start, range.end + 1));
       return;
     }
     const { mime } = await inspectFile(file, kind, false);

@@ -1,6 +1,32 @@
 import type { Config } from '../core/config.js';
 import { locateAsset } from '../media/catalog.js';
+import { forgetProtected, protect, unprotect } from './protection.js';
 import { hash, readStore, type TaskStore } from './store.js';
+
+// 提示词单独保护，只在本机控制台核验过项目、历史期限和文件版本后读取。
+const promptKey = (root: string, run: string) => hash(`image-prompt:${hash(root)}:${run}`).slice(0, 32);
+
+export async function saveImagePrompt(store: TaskStore, root: string, run: string, prompt: string) {
+  const blob = await protect(promptKey(root, run), prompt);
+  let saved = false;
+  try {
+    // 保护文本期间可能已关闭历史、清理记录或收到同一任务的另一份结果。
+    saved = !!store.db
+      .prepare(`INSERT OR IGNORE INTO image_prompts(run,protected)
+      SELECT id,? FROM history WHERE id=? AND scope=? AND action IN ('image','image_to_image','edit')`)
+      .run(blob, run, hash(root)).changes;
+  } finally {
+    if (!saved) await forgetProtected(blob);
+  }
+}
+
+async function imagePrompt(config: string, root: string, run: string) {
+  const blob = readStore(config, (store) => {
+    if (!store?.hasTable('image_prompts')) return;
+    return store.db.prepare('SELECT protected FROM image_prompts WHERE run=?').get(run)?.protected;
+  });
+  if (blob instanceof Uint8Array) return unprotect(promptKey(root, run), blob);
+}
 
 async function verified(root: string, cfg: Config, asset: unknown, version: unknown) {
   try {
@@ -11,7 +37,13 @@ async function verified(root: string, cfg: Config, asset: unknown, version: unkn
   }
 }
 
-export async function provenance(config: string, root: string, cfg: Config, asset: string) {
+export async function provenance(
+  config: string,
+  root: string,
+  cfg: Config,
+  asset: string,
+  includePrompt = false,
+) {
   const unknown = { status: 'unknown' as const };
   if (!cfg.history_days) return unknown;
   const data = readStore(config, (store) => {
@@ -39,7 +71,11 @@ export async function provenance(config: string, root: string, cfg: Config, asse
         : { position: input.position, type: 'unavailable' };
     }),
   );
-  return { status: 'known', ...details, inputs };
+  const prompt =
+    includePrompt && asset.startsWith('asset:image:')
+      ? await imagePrompt(config, root, String(details.history_id)).catch(() => undefined)
+      : undefined;
+  return { status: 'known', ...details, inputs, ...(prompt && { prompt }) };
 }
 
 function outputs(store: TaskStore, ids: string[]) {

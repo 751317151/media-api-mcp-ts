@@ -223,8 +223,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
                 );
               if (!(error instanceof HistoryConfirmation)) throw error;
               const effect = error.days
-                ? `Delete submission records and asset links older than ${error.days} days`
-                : 'Disable history and delete all submission records and asset links';
+                ? `Delete submission records, saved image prompts and asset links older than ${error.days} days`
+                : 'Disable history and delete all submission records, saved image prompts and asset links';
               fail(
                 `${effect} across all projects using this configuration. To confirm, repeat webdav pull --confirm-history ${error.confirmation}`,
               );

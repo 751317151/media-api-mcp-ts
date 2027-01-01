@@ -41,7 +41,7 @@ function SystemSettings({ value, change }: { value: Document; change: (v: Docume
         />
         <p className="field-help wide">
           {tr(
-            '保存为 0 会清除该配置下所有项目的提交历史和素材关联。项目文件、回执、预算和请求去重记录保留。',
+            '图片提示词受保护地保存在本机，保留期与提交历史相同。保存为 0 会清除该配置下所有项目的提交历史、图片提示词和素材关联。项目文件、回执、预算和请求去重记录保留。',
           )}
         </p>
         <h3 className="wide">{tr('输出目录')}</h3>

@@ -132,12 +132,10 @@ export const editorDefault = JSON.stringify(example, null, 2);
 export const rootName = (root: string) => root.split(/[/\\]/).filter(Boolean).at(-1) ?? root;
 
 export function Heading({
-  overline,
   title,
   children,
   action,
 }: {
-  overline: string;
   title: string;
   children: ReactNode;
   action?: ReactNode;
@@ -145,7 +143,6 @@ export function Heading({
   return (
     <header className="intro">
       <div>
-        <p className="eyebrow">{overline}</p>
         <h1>{title}</h1>
         <p className="lede">{children}</p>
       </div>

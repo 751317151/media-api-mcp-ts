@@ -124,6 +124,32 @@ describe('formats and thumbnails', () => {
     ])
       await expect(inspectImage(data, true)).rejects.toThrow();
   });
+  it('keeps gallery previews proportional and reports the original dimensions after EXIF rotation', async () => {
+    const rotated = await sharp({
+      create: { width: 1800, height: 800, channels: 3, background: '#274a4f' },
+    })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+    const portrait = await inspectImage(rotated, 'thumbnail');
+    expect(portrait).toMatchObject({ width: 800, height: 1800 });
+    expect(await sharp(Buffer.from(portrait.preview ?? '', 'base64')).metadata()).toMatchObject({
+      format: 'webp',
+      width: 400,
+      height: 900,
+    });
+    const wide = await inspectImage(
+      await sharp({ create: { width: 2080, height: 640, channels: 4, background: '#0000' } })
+        .png()
+        .toBuffer(),
+      'thumbnail',
+    );
+    expect(await sharp(Buffer.from(wide.preview ?? '', 'base64')).metadata()).toMatchObject({
+      width: 520,
+      height: 160,
+      hasAlpha: true,
+    });
+  });
   it('strictly decodes allowed inline values and validates media types', async () => {
     const { root } = await sandbox();
     const audio = wav();

@@ -195,6 +195,7 @@ export class Runner {
             );
           });
         }
+        let imagePrompt: string | undefined;
         try {
           response = await client.call({
             ...common,
@@ -207,13 +208,14 @@ export class Runner {
             url,
             body,
           });
+          if (kind === 'image') imagePrompt = args.prompt?.trim();
         } finally {
           try {
             reconcile?.(trace.submitted);
           } catch {
             trace.warn('Check local budget reservations before retrying.');
           }
-          if (trace.submitted) await session.log(t, n, uploads);
+          if (trace.submitted) await session.log(t, n, uploads, imagePrompt);
         }
         if (poll) {
           job = jobId(response.json, poll);

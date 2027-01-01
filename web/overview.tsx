@@ -15,7 +15,6 @@ export function Overview({ data, onConfig }: { data: State; onConfig: () => void
   return (
     <>
       <Heading
-        overline="WORKSPACE / CAPABILITIES"
         title={tr('媒体能力总览')}
         action={
           <button type="button" className="primary" onClick={onConfig}>
@@ -69,7 +68,6 @@ export function Overview({ data, onConfig }: { data: State; onConfig: () => void
       <section className="section" aria-labelledby="models-heading">
         <div className="section-head">
           <div>
-            <p className="eyebrow">MODEL DIRECTORY</p>
             <h2 id="models-heading">{tr('模型目录')}</h2>
           </div>
           <span className="count">{tr('{} 项', filtered.length)}</span>

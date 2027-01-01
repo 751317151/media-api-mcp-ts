@@ -23,8 +23,8 @@ export function historyChange(previous: number | null, days: number) {
   if (destructive) {
     message +=
       days === 0
-        ? tr('将关闭历史记录，立即清除该配置下所有项目的提交历史和素材关联。')
-        : tr('该配置下所有项目中超过 {} 天的提交历史和素材关联将被清理。', days);
+        ? tr('将关闭历史记录，立即清除该配置下所有项目的提交历史、图片提示词和素材关联。')
+        : tr('该配置下所有项目中超过 {} 天的提交历史、图片提示词和素材关联将被清理。', days);
     message += tr('配置备份无法恢复这些记录。项目文件、回执和预算记录会保留。');
   }
   return { message, destructive };

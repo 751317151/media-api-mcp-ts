@@ -122,7 +122,7 @@ export function Configure({
     <>
       {system ? (
         <>
-          <Heading overline="WORKSPACE / SETTINGS" title={tr('系统设置')}>
+          <Heading title={tr('系统设置')}>
             {tr('管理共享设置、默认路由和配置备份。各服务商的地址、模型与凭据请在接口配置中编辑。')}
           </Heading>
           <fieldset className="settings-tabs" aria-label={tr('系统设置')}>
@@ -142,7 +142,6 @@ export function Configure({
         </>
       ) : (
         <Heading
-          overline="WORKSPACE / CONFIGURATION"
           title={tr('接口配置')}
           action={
             <fieldset className="mode-switch" aria-label={tr('配置方式')}>

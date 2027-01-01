@@ -57,7 +57,7 @@ describe('控制台主题选择', () => {
     initTheme();
     expect(doc.documentElement.dataset.theme).toBe('light');
     expect(doc.documentElement.style.colorScheme).toBe('light');
-    expect(meta).toHaveBeenLastCalledWith('content', '#e9f2f1');
+    expect(meta).toHaveBeenLastCalledWith('content', '#f6f7fc');
     const calls = vi.fn();
     const stop = subscribe(calls);
     const before = themeSnapshot();
@@ -65,7 +65,7 @@ describe('控制台主题选择', () => {
     expect(store.get('media-console-theme')).toBe('dark');
     expect(doc.documentElement.dataset.theme).toBe('dark');
     expect(doc.documentElement.style.colorScheme).toBe('dark');
-    expect(meta).toHaveBeenLastCalledWith('content', '#0e1615');
+    expect(meta).toHaveBeenLastCalledWith('content', '#0b0e18');
     expect(calls).toHaveBeenCalledTimes(1);
     expect(themeSnapshot()).not.toBe(before);
     setTheme('dark');

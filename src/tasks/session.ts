@@ -20,6 +20,7 @@ import { type Context, outputFolder, workspace } from '../core/workspace.js';
 import { controlsFor, type FileInput } from '../providers/adapter.js';
 import type { Arguments } from '../tools.js';
 import { budgetSummary, priceSource } from './limits.js';
+import { saveImagePrompt } from './provenance.js';
 import { receiptRoutes } from './routes.js';
 import { type Claim, type Receipt, readStore, TaskStore, taskPath } from './store.js';
 import { finishRun, recordOutput, startRun, submissionStatus, updateStage } from './submissions.js';
@@ -255,7 +256,7 @@ export class Session {
       this.trace.warn('File saved, but request tracking failed. Check project assets. Do not resubmit.');
     }
   }
-  async log(t: Target, count: number, uploads: FileInput[]) {
+  async log(t: Target, count: number, uploads: FileInput[], imagePrompt?: string) {
     try {
       const store = this.store;
       if (!store) return;
@@ -292,6 +293,12 @@ export class Session {
         return key;
       });
       this.run ??= this.history;
+      if (this.history && imagePrompt && medium(t.action) === 'image')
+        await saveImagePrompt(store, this.root, this.history, imagePrompt).catch(() => {
+          this.trace.warn(
+            'Could not protect the image prompt locally. Prompt details will be unavailable.',
+          );
+        });
     } catch {
       this.trace.warn('Could not record local usage.');
     }

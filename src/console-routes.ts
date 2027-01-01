@@ -138,7 +138,10 @@ export function createHandler({
             .strictObject({ asset_id: inputs.media_get_asset.shape.asset_id })
             .safeParse(await consoleInput(req, 2048));
           requireThat(result.success, '素材 ID 无效。');
-          return respond(200, await provenance(path, root, await loadConfig(path), result.data.asset_id));
+          return respond(
+            200,
+            await provenance(path, root, await loadConfig(path), result.data.asset_id, true),
+          );
         }
         if (route === '/api/quote' && req.method === 'POST') {
           const raw = await source(path);
@@ -446,7 +449,7 @@ export function createHandler({
           mediaName(match[2], match[1] as Medium) &&
           (req.method === 'GET' || (req.method === 'POST' && match[1] !== 'image'))
         ) {
-          await previews.preview(req, res, match[1] as Medium, match[2]);
+          await previews.preview(req, res, match[1] as Medium, match[2], params.get('view'));
           return;
         }
         respond(404);

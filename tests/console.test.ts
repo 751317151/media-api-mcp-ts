@@ -686,6 +686,14 @@ describe('local operator console', () => {
     const get = (path: string, headers: Record<string, string> = {}) =>
       fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}`, ...headers } });
     const full = await get(`/api/preview/image/${image}`);
+    const original = await get(`/api/preview/image/${image}?view=full`);
+    expect(original.headers.get('content-type')).toBe('image/png');
+    expect(original.headers.get('X-Image-Revision')).toBe(full.headers.get('X-Image-Revision'));
+    expect(Buffer.from(await original.arrayBuffer())).toEqual(png);
+    const thumb = await get(`/api/preview/image/${image}?view=thumbnail`);
+    expect(thumb.headers.get('content-type')).toBe('image/webp');
+    expect(Buffer.from(await thumb.arrayBuffer()).toString('ascii', 8, 12)).toBe('WEBP');
+    expect((await fetch(`${base}/api/preview/image/${image}?view=full`)).status).toBe(401);
     expect(full.status).toBe(200);
     expect(full.headers.get('accept-ranges')).toBe('bytes');
     const jpeg = Buffer.from(await full.arrayBuffer());

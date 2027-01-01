@@ -121,14 +121,14 @@ try {
     await button('测试接口').click();
     await page.getByLabel('测试能力', { exact: true }).selectOption('image_to_image');
   };
-  const capture = async (name) => {
+  const capture = async (name, fullPage = true) => {
     assert.ok(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       `Page overflows: ${name}`,
     );
     if (shots) {
       await mkdir(shots, { recursive: true });
-      await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
+      await page.screenshot({ path: join(shots, `${name}.png`), fullPage });
     }
   };
   let davReads = 0;
@@ -194,7 +194,7 @@ try {
     finishUpload,
     mock,
   });
-  const tailName = await checkLibrary(ui, { output, name, savedName });
+  const tailName = await checkLibrary(ui, { output, name, savedName, url: mock.url });
   await checkActivity(ui, { davState, requestId, confirm, running });
   await button('接口配置').click();
   // 界面语言切换：英文文案生效、写入本地存储并在刷新后保持，且可切回中文。

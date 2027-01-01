@@ -1,11 +1,15 @@
 import { locale, tr } from './i18n.js';
 
-const page = location.hash.match(/\/(config|studio|test|settings)$/)?.[1];
+const page = location.hash.match(/\/(config|studio|test|settings|library|activity)$/)?.[1];
 export const legacyStudio = page === 'studio';
 export const initialPage =
   page === 'test'
     ? 'studio'
-    : page === 'config' || page === 'studio' || page === 'settings'
+    : page === 'config' ||
+        page === 'studio' ||
+        page === 'settings' ||
+        page === 'library' ||
+        page === 'activity'
       ? page
       : 'overview';
 function tokenFromUrl() {

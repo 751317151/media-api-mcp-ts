@@ -206,6 +206,18 @@ Close the service with Ctrl+C. The console runs independently of stdio.
 
 For stateless Streamable HTTP set a strong random `MEDIA_API_HTTP_TOKEN` of at least 32 visible ASCII characters and run `node dist/cli.js serve-http --root "/absolute/path/to/project" --port 8787`. Connect to `http://127.0.0.1:8787/mcp` using Bearer authentication. The service accepts JSON POSTs and enforces the selected workspace. Keep both local services off the public internet.
 
+## Project assets
+
+Press `Ctrl+K` (`⌘K` on macOS) to find **Project assets**. The default masonry view preserves image proportions. You can also choose a square grid or a compact list with image thumbnails next to the checkboxes. Your browser remembers your view, blur and sidebar preferences.
+
+With **Blur images** enabled in any view, click once to reveal just that thumbnail and again to open its details. Selecting a checkbox keeps the image blurred. Re-enabling blur or returning to the assets page hides previously revealed thumbnails again.
+
+Click a thumbnail to inspect dimensions, format, prompt and generation details or download the original. Press `←` or `→` to browse loaded assets. Click the preview to zoom with the mouse wheel or a pinch, drag and rotate. Press `0` to fit, `1` for actual size, `R` to rotate and `Esc` to go back one level.
+
+Each asset keeps its unsaved tag edits while you browse. Closing the preview discards those drafts. Saving tags on one asset preserves the loaded pages and checked items as long as the asset still matches your filters. Removing the tag you are filtering by reloads the list and clears the selection.
+
+When history is enabled, new image generation and editing prompts are protected locally using the task key or the operating system's credential protection. The console checks the project, file version and retention period before displaying a prompt for copying. Older or external files and expired or unreadable records may have no prompt. WebDAV sync and MCP asset and history responses exclude these prompts.
+
 ## WebDAV configuration sync
 
 You can keep `config.json` in a WebDAV folder and reuse it on another device. Open **System settings → WebDAV sync**. You can save a connection and pull a remote file before creating any API profiles.
@@ -267,7 +279,7 @@ Each remote request times out after 15 seconds. Redirects are refused.
 - PNG, JPEG and WebP inputs are limited to four static images and 24 MiB total. A single output image must fit 24 MiB and 16,777,216 pixels. Audio and video use bounded container checks. Default limits are 256 MiB for audio and 1024 MiB for video. The JSON limit is 96 MiB. Prefer binary or public HTTPS downloads for large files.
 - Downloads use separate connections without provider credentials. Requests support byte-range recovery with overlap checks during a call. A receipt restarts the download after a process restart. Output files are published using filesystem hard links.
 - SQLite stores local recovery and usage records next to your config. Sensitive job references use Windows DPAPI, the system credential store, or a stable `MEDIA_API_TASK_KEY` supplied as 32 random bytes in standard Base64. Default receipt lifetimes are one hour for images and 24 hours for audio and video. Signed URLs may expire sooner.
-- Usage history excludes prompts and API keys. It defaults to 30 days. Set `history_days` to zero to disable it. Optional `cost_usd` is a fixed estimate per submission attempt. Check your provider's actual billing, including charges for failed or cancelled jobs.
+- Usage history excludes API keys. It defaults to 30 days. Separately protected image prompts expire with the corresponding history. Set `history_days` to zero to disable history and clear these prompts. Optional `cost_usd` is a fixed estimate per submission attempt. Check your provider's actual billing, including charges for failed or cancelled jobs.
 - **Shorter retention permanently deletes records.** Check the retention period before confirming a save, backup restore or WebDAV pull. Omitting `history_days` restores the 30-day default. Old records can still exist after the last profile is removed. The new limit applies to submission history and asset links across all projects using the configuration. Setting it to zero disables history and clears all such records immediately. A configuration backup cannot recover them.
 - In-flight tasks cannot restore cleared records after you re-enable history. Project files, duplicate guards, budget accounting and valid receipts remain available. Direct edits to the file take effect when a task reads the new retention setting, without a confirmation dialog.
 - If the console reports that the configuration was saved but cleanup did not finish, check the local database and refresh the console. It retries cleanup under the saved policy. You can leave the saved file in place without repeating the save or pull.

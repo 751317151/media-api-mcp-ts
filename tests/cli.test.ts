@@ -168,6 +168,7 @@ describe('CLI', () => {
     expect(JSON.parse(dav.state.text ?? '{}')).toMatchObject({ history_days: 3 });
     dav.state.text = JSON.stringify({ ...cfg, history_days: 0 });
     expect(await main(['webdav', 'pull', '--force'])).toBe(1);
+    expect(errors.mock.calls.at(-1)?.[0]).toContain('saved image prompts');
     const token = String(errors.mock.calls.at(-1)?.[0]).match(/--confirm-history ([a-f0-9]{64})/)?.[1];
     expect(token).toBeTruthy();
     expect(JSON.parse(await readFile(config, 'utf8')).history_days).toBe(3);

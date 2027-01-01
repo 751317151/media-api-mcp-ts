@@ -36,7 +36,7 @@ function apply() {
     typeof document.querySelector === 'function'
       ? document.querySelector('meta[name="theme-color"]')
       : null;
-  meta?.setAttribute('content', resolved === 'dark' ? '#0e1615' : '#e9f2f1');
+  meta?.setAttribute('content', resolved === 'dark' ? '#0b0e18' : '#f6f7fc');
 }
 export function setTheme(next: ThemePreference) {
   if (next === current) return;
