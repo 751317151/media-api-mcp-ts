@@ -3,13 +3,17 @@ import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import { listenLoopback } from '../dist/core/loopback.js';
 
-export async function waitForMock({ promise }, event) {
+export function waitForMock({ promise }, event) {
+  return waitForStep(promise, event, 12_000);
+}
+
+export async function waitForStep(promise, event, timeout) {
   let timer;
   try {
     return await Promise.race([
       promise,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 12_000);
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), timeout);
       }),
     ]);
   } finally {
@@ -19,6 +23,8 @@ export async function waitForMock({ promise }, event) {
 
 // 按环境变量、系统浏览器和 Playwright 自带浏览器顺序查找可用的 Chromium 可执行文件。
 export function findBrowser() {
+  // 交由 Playwright 选择与当前版本配套的无头浏览器。
+  if (process.env.MEDIA_TEST_BROWSER === 'playwright') return undefined;
   const candidates = [
     process.env.MEDIA_TEST_BROWSER,
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',

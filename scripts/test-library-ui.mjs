@@ -3,7 +3,7 @@ import { readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { checkPlayback } from './test-preview.mjs';
-import { waitForMock } from './ui-support.mjs';
+import { waitForMock, waitForStep } from './ui-support.mjs';
 
 async function checkTouchGallery(browser, url) {
   const mobile = await browser.newPage({
@@ -222,8 +222,11 @@ async function checkGallery({ page, button, loadedAssets, capture }, savedName, 
   ]);
   assert.equal(download.url(), originalUrl);
   assert.equal(download.suggestedFilename(), portraitName);
-  assert.deepEqual(await readFile(await download.path()), portrait);
-  await download.delete();
+  // download 事件只表示已开始，path() 等待落盘时不受页面默认超时约束。
+  const file = await waitForStep(download.path(), 'original image download to finish', downloadTimeout);
+  assert.deepEqual(await readFile(file), portrait);
+  await waitForStep(download.delete(), 'original image download cleanup', downloadTimeout);
+  console.log('PASS | original image download | URL, filename and bytes');
   const draft = details.locator('.tag-editor input');
   await draft.fill('未保存');
   await draft.press('ArrowLeft');

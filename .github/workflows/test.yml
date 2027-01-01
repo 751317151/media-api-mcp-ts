@@ -48,4 +48,9 @@ jobs:
           restore-keys: ${{ runner.os }}-playwright-
       - if: runner.os == 'Linux'
         run: npx --no-install playwright-core install --with-deps chromium
+      # Intel Mac 使用与 Playwright 配套的无头浏览器，避免依赖系统 Chrome 的下载界面。
+      - if: matrix.os == 'macos-26-intel'
+        run: |
+          npx --no-install playwright-core install --only-shell chromium
+          echo 'MEDIA_TEST_BROWSER=playwright' >> "$GITHUB_ENV"
       - run: npm run test:ui
