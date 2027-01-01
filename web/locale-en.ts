@@ -852,7 +852,15 @@ export const en: Record<string, string> = {
     'This removes the previous sync passphrase from this device. Keep a copy of it to read existing encrypted files.',
   '更换同步密码时，请使用新的远端文件路径。': ' Use a new remote file path when changing your passphrase.',
   立即同步: 'Sync now',
+  远端备份时间: 'Remote backup time',
+  暂无远端备份: 'No remote backup yet',
+  服务器未提供有效的修改时间: 'The server did not provide a valid modification time',
+  '正在核对远端备份…': 'Checking remote backup…',
+  '无法核对远端备份，请刷新后重试。': 'Could not check the remote backup. Refresh and try again.',
+  '立即同步每次只选一个方向。仅本机有变化时上传，仅远端有变化时拉取。版本一致则跳过，两端都改过时由你选择。':
+    'Sync now uploads local changes or pulls remote changes in one direction per check. It skips matching versions. If both changed, you choose.',
   '同步完成。': 'Sync complete.',
+  '两端版本一致，本次无需传输。': 'Both versions match. No transfer was needed.',
   '请核对同步密码和远端文件的加密格式，再手动同步。':
     'Check the sync passphrase and remote file encryption format, then sync manually.',
   '自动重试已停止，请检查连接后点击“立即同步”。':
@@ -861,7 +869,7 @@ export const en: Record<string, string> = {
     ' The current sync passphrase will encrypt the configuration and API keys.',
   '仅会替换普通配置，已加密的远端文件受保护。':
     ' Only a plain configuration can be replaced. Encrypted files are protected.',
-  '同步密码至少需要 12 个字符。': 'Use at least 12 characters for the sync passphrase.',
+  '同步密码至少需要 4 个字符。': 'Use at least 4 characters for the sync passphrase.',
   '两次输入的同步密码不一致。': 'The sync passphrases do not match.',
   '同步密码不能与 WebDAV 密码相同。': 'Choose a sync passphrase different from your WebDAV password.',
   '加密同步 API 密钥': 'Sync encrypted API keys',
@@ -874,11 +882,11 @@ export const en: Record<string, string> = {
     'The entire remote file is encrypted. Only API keys from the system credential store are included. Environment values, your WebDAV password and the sync passphrase stay local.',
   同步密码: 'Sync passphrase',
   确认同步密码: 'Confirm sync passphrase',
-  '至少 12 个字符': 'At least 12 characters',
+  '至少 4 个字符': 'At least 4 characters',
   更改密码时再次输入: 'Repeat if changing',
   再次输入同步密码: 'Repeat sync passphrase',
-  '请单独保管同步密码。新设备需输入相同密码，遗失后无法解密远端文件。':
-    'Keep the passphrase safe. Other devices need the same passphrase to decrypt the remote file.',
+  '建议使用较长的随机密码并单独保管。新设备需输入相同密码，遗失后无法解密远端文件。':
+    'Use a long, random passphrase and keep it safe. Other devices need it to decrypt the remote file.',
   '关闭后将移除本机保存的同步密码。远端加密文件仍受保护，请另选路径保存普通配置。':
     'Turning this off removes the saved passphrase. Use another path for a plain configuration. The encrypted remote file remains protected.',
   '配置和接口密钥会一起加密。连接信息和素材文件留在本机。':

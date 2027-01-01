@@ -12,10 +12,20 @@ import type { Kind } from './ui.js';
 export type ConfirmRequest = {
   title?: string;
   message: string;
+  fact?: { label: string; value: string };
   confirmLabel?: string;
   danger?: boolean;
   onConfirm: () => void;
 };
+
+export function ConfirmFact({ fact, id }: { fact: NonNullable<ConfirmRequest['fact']>; id?: string }) {
+  return (
+    <div className="confirm-fact" id={id}>
+      <span>{fact.label}</span>
+      <strong>{fact.value}</strong>
+    </div>
+  );
+}
 
 // 通用确认弹窗：替代原生 window.confirm，统一中英文按钮、焦点与 Escape 关闭行为。
 // 打开后默认聚焦“取消”，点击遮罩也可关闭；提示文本通过 aria-describedby 关联。
@@ -23,6 +33,7 @@ export function ConfirmDialog({ request, onClose }: { request?: ConfirmRequest; 
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const messageId = useId();
+  const factId = useId();
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
@@ -38,7 +49,7 @@ export function ConfirmDialog({ request, onClose }: { request?: ConfirmRequest; 
       ref={dialog}
       className="confirm-dialog"
       aria-label={request?.title ?? tr('确认操作')}
-      aria-describedby={request ? messageId : undefined}
+      aria-describedby={request?.fact ? `${factId} ${messageId}` : request ? messageId : undefined}
       onClose={(event) => {
         // 原生 close 事件可能晚于下一次确认，不能清空已重新打开的弹窗。
         if (!event.currentTarget.open) onClose();
@@ -61,6 +72,7 @@ export function ConfirmDialog({ request, onClose }: { request?: ConfirmRequest; 
               <X size={20} />
             </button>
           </div>
+          {request.fact && <ConfirmFact fact={request.fact} id={factId} />}
           <p id={messageId}>{request.message}</p>
           <div className="button-row confirm-actions">
             <button

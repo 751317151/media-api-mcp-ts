@@ -21,10 +21,14 @@ export type WebDavStatus = Partial<WebDavRemote> & {
   unlock?: { id: string; connection_revision: string; can_remember: boolean };
   review?: 'history' | 'credentials';
   local_revision?: string;
+  // 仅手动传输前的预检返回，绑定用户看到的远端版本。
+  remote_revision?: string;
   // 加密同步时，包含本机凭据变化的修订号与配置文件修订号分开校验。
   sync_revision?: string;
   synced_at?: number;
   last_action?: 'push' | 'pull';
+  // 仅本次操作实际完成的传输。跳过同步时上次的历史方向仍会保留。
+  transferred?: 'push' | 'pull';
 };
 export type AutoStatus = {
   result:

@@ -1,6 +1,8 @@
 import { Eye, EyeOff, KeyRound, LoaderCircle } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { validSyncPassphrase } from '../src/core/limits.js';
+import { ConfirmFact, type ConfirmRequest } from './confirm.js';
 import { tr } from './i18n.js';
 import type { State, WebDavStatus } from './ui.js';
 
@@ -31,11 +33,13 @@ export function deferUnlock(key: string) {
 
 export function UnlockDialog({
   target,
+  backup,
   challenge,
   later,
   submit,
 }: {
   target: string;
+  backup: NonNullable<ConfirmRequest['fact']>;
   challenge: NonNullable<WebDavStatus['unlock']>;
   later: () => void;
   submit: (passphrase: string, remember: boolean) => Promise<void>;
@@ -56,6 +60,11 @@ export function UnlockDialog({
   async function unlock() {
     const input = field.current;
     if (!input || busy) return;
+    if (!validSyncPassphrase(input.value)) {
+      setError(tr('同步密码至少需要 4 个字符。'));
+      input.focus();
+      return;
+    }
     setError('');
     setBusy(true);
     try {
@@ -94,9 +103,10 @@ export function UnlockDialog({
             {tr('解锁 WebDAV 配置')}
           </h2>
         </div>
-        <p id={`${id}-help`}>
-          {tr('远端配置和 API 密钥已加密。请输入上传时设置的同步密码。有本地修改时，会先请你核对。')}
-        </p>
+        <div id={`${id}-help`}>
+          <p>{tr('远端配置和 API 密钥已加密。请输入上传时设置的同步密码。有本地修改时，会先请你核对。')}</p>
+          <ConfirmFact fact={backup} />
+        </div>
         <p className="field-help">
           <code>{target}</code>
         </p>
@@ -111,6 +121,7 @@ export function UnlockDialog({
               spellCheck={false}
               autoCapitalize="none"
               maxLength={256}
+              placeholder={tr('至少 4 个字符')}
               required
               readOnly={busy}
               onInput={() => setError('')}

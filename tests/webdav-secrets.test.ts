@@ -212,7 +212,7 @@ it('requires an independent password and a fresh baseline when changing encrypti
     auto_push: false,
   });
   for (const invalid of [
-    { passphrase: 'short' },
+    { passphrase: '  🔐🔐🔐  ' },
     { user: 'u', password: passphrase, passphrase },
     { path: 'moved.json' },
     { sync_secrets: false, passphrase },
@@ -254,6 +254,24 @@ async function challenge(path: string, remember = true) {
     remember,
   };
 }
+
+it('saves and reopens a four-character passphrase on both devices', async () => {
+  const dav = await davServer();
+  const a = await device(dav.url, text, false);
+  const short = '1234';
+  await a.save({ sync_secrets: true, passphrase: short });
+  expect((await a.push()).synced).toBe(true);
+  const b = await device(dav.url, undefined, false);
+  const input = await challenge(b.path);
+  await expect(webdavUnlock(b.path, { ...input, passphrase: '123' })).rejects.toMatchObject({
+    code: 'webdav_secret',
+  });
+  const result = await webdavUnlock(b.path, { ...input, passphrase: short });
+  expect(result.webdav.synced).toBe(true);
+  expect(await source(b.path)).toBe(text);
+  forgetWebdavSession(b.path);
+  expect((await resolveWebdav(b.path))?.vault?.passphrase).toBe(short);
+});
 
 it('A encrypts a file, B pauses, retries safely and remembers the verified passphrase across restarts', async () => {
   const dav = await davServer();

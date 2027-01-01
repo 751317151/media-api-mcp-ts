@@ -154,7 +154,7 @@ export class WebDavAutoSync {
         this.path,
         form.revision,
         signal,
-        trigger === 'startup' && form.auto_pull,
+        trigger === 'startup' && form.auto_pull ? 'pullIfSafe' : 'status',
       );
       if (obsolete()) return;
       result = remote.plan ?? 'retry';

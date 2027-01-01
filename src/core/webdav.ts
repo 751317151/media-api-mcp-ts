@@ -133,6 +133,13 @@ function strongEtag(response: Response) {
   return value && /^"[^"\s]*"$/.test(value) ? value : null;
 }
 
+// Date.parse 会将 "0" 等无效的 HTTP 时间解释为某一年的日期。
+// 缺失或无效时留空，让预检有机会从 GET 补取。
+function modifiedTime(response: Response) {
+  const value = response.headers.get('last-modified');
+  return value && /\d{2}:\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
 function failure(status: number): never {
   if (status === 401 || status === 403) fail('WebDAV 认证失败，请检查用户名和密码。');
   if (status === 412) fail('WebDAV 上的配置已被其他设备修改，请先拉取核对。', undefined, 'webdav_conflict');
@@ -152,7 +159,7 @@ export async function webdavInfo(settings: WebDavSettings): Promise<WebDavRemote
   return {
     exists: true,
     etag: strongEtag(response),
-    modified: response.headers.get('last-modified'),
+    modified: modifiedTime(response),
     bytes: Number.isFinite(length) && length >= 0 ? length : null,
   };
 }
@@ -179,7 +186,8 @@ export async function webdavGet(settings: WebDavSettings, ifMatch?: string | nul
     try {
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
       if (size > CONFIG_LIMIT && !encryptedFile(text)) fail('配置超过 4 MiB。');
-      return { text, etag: strongEtag(response) };
+      const modified = modifiedTime(response);
+      return { text, etag: strongEtag(response), ...(modified && { modified }) };
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       fail('WebDAV 上的配置不是有效的媒体配置。');

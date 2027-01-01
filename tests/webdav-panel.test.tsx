@@ -110,13 +110,13 @@ describe('WebDAV sync preferences', () => {
   it('validates Unicode length, sends the passphrase once, then clears both fields', async () => {
     await show();
     await act(() => field('加密同步 API 密钥').click());
-    for (const secret of ['     short     ', '🔐'.repeat(11)]) {
+    for (const secret of ['     abc     ', '🔐'.repeat(3)]) {
       await fill('同步密码', secret);
       await fill('确认同步密码', secret);
       await click('保存 WebDAV 设置');
-      expect(host.textContent).toContain('至少需要 12 个字符');
+      expect(host.textContent).toContain('至少需要 4 个字符');
     }
-    const phrase = '🔐'.repeat(12);
+    const phrase = '🔐'.repeat(4);
     await fill('同步密码', phrase);
     await fill('确认同步密码', phrase);
     await click('保存 WebDAV 设置');

@@ -225,13 +225,21 @@ function App() {
     connection_revision: string,
     force = false,
     confirm_history?: string,
+    remote_revision?: string,
   ) => {
     const r = request('/api/webdav', {
       method: 'POST',
       // 立即同步还需先核对两端版本，再执行上传或拉取。
       timeoutMs: action === 'sync' ? 120_000 : 85_000,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, revision, connection_revision, force, confirm_history }),
+      body: JSON.stringify({
+        action,
+        revision,
+        connection_revision,
+        force,
+        confirm_history,
+        remote_revision,
+      }),
     });
     return applyConfigResponse(r);
   };

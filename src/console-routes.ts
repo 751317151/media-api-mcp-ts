@@ -327,7 +327,12 @@ export function createHandler({
         }
         if (route === '/api/webdav' && req.method === 'GET') {
           const current = auto.status;
-          const webdav = await webdavStatus(path, params.get('connection_revision') ?? undefined);
+          const webdav = await webdavStatus(
+            path,
+            params.get('connection_revision') ?? undefined,
+            undefined,
+            params.get('review') === '1' ? 'review' : 'status',
+          );
           if (
             webdav.unlock &&
             current === auto.status &&
@@ -347,6 +352,7 @@ export function createHandler({
                 force: z.boolean().optional(),
                 connection_revision: z.string().length(64).optional(),
                 confirm_history: z.string().length(64).optional(),
+                remote_revision: z.string().length(64).optional(),
               })
               .safeParse(await consoleInput(req, 2048));
             requireThat(parsed.success, 'WebDAV 请求格式无效。');
@@ -361,6 +367,8 @@ export function createHandler({
                 parsed.data.revision,
                 !!parsed.data.force,
                 parsed.data.connection_revision,
+                undefined,
+                parsed.data.remote_revision,
               );
               auto.manual(webdav);
               return respond(200, { ...(await state(root, path, {})), webdav, auto_sync: auto.status });
@@ -370,6 +378,8 @@ export function createHandler({
               parsed.data.revision,
               parsed.data.confirm_history,
               parsed.data.connection_revision,
+              undefined,
+              parsed.data.remote_revision,
             );
             auto.manual(webdav);
             return respond(200, { ...(await state(root, path, {})), webdav, auto_sync: auto.status });
@@ -472,6 +482,7 @@ export function createHandler({
             code: 'history_confirmation',
             history_days: error.days,
             confirmation: error.confirmation,
+            modified: error.modified,
           });
         else if (error instanceof BackupConflict)
           respond(409, { error: translate('备份已变化，请刷新后重试。') });
@@ -482,6 +493,7 @@ export function createHandler({
         else if (
           error instanceof Problem &&
           (error.code === 'webdav_conflict' ||
+            error.code === 'webdav_review_expired' ||
             error.code === 'webdav_locked' ||
             error.code === 'webdav_unverified' ||
             error.code === 'webdav_settings_changed' ||

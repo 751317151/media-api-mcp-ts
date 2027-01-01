@@ -24,7 +24,7 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   await page.getByText('WebDAV 连接已保存。', { exact: true }).waitFor();
   // 重新启用同步只自动拉取。关闭期间保存在本机的变更由用户主动推送。
   await button('立即同步').click();
-  await page.getByText('同步完成。', { exact: true }).waitFor();
+  await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   await page.getByText('已与远端同步。', { exact: false }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), initial);
   await peer.getByRole('checkbox', { name: '自动同步', checked: true }).waitFor();
@@ -71,7 +71,7 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   assert.equal(await peerPassword.inputValue(), '');
   assert.ok(!(await peer.getByRole('checkbox', { name: '自动同步' }).isChecked()));
   await button('立即同步').click();
-  await page.getByText('同步完成。', { exact: true }).waitFor();
+  await page.getByText('两端版本一致，本次无需传输。', { exact: true }).waitFor();
   // 延迟远端 GET，在传输完成前编辑两份草稿，确保后台拉取不会覆盖输入。
   const latest = { ...initial, max_concurrency: 12 };
   davState.text = JSON.stringify(latest);
@@ -132,7 +132,13 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   assert.equal((await readConfig()).max_concurrency, 14);
   assert.equal(JSON.parse(davState.text).max_concurrency, 15);
   await peerButton('处理同步冲突').waitFor({ timeout: 12000 });
+  davState.modified = 'Fri, 01 Jan 2027 03:14:32 GMT';
   await button('从 WebDAV 拉取').click();
+  await page
+    .locator('.confirm-fact')
+    .filter({ hasText: '远端备份时间' })
+    .filter({ hasText: /:32/ })
+    .waitFor();
   await answerConfirm('拉取');
   await page.getByText('已从 WebDAV 拉取配置。', { exact: true }).waitFor();
   await peerButton('处理同步冲突').waitFor({ state: 'hidden' });
@@ -161,7 +167,9 @@ export async function checkWebdavTabs({ page, context, url, config, davState, ta
   const uploaded = page.waitForResponse(
     (res) => res.request().method() === 'POST' && res.url().endsWith('/api/webdav'),
   );
+  davState.modified = 'invalid date';
   await button('上传到 WebDAV').click();
+  await page.locator('.confirm-fact').filter({ hasText: '服务器未提供有效的修改时间' }).waitFor();
   await answerConfirm('上传');
   await refreshed;
   await peer.getByText('上传成功', { exact: true }).waitFor();

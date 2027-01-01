@@ -38,6 +38,7 @@ export class HistoryConfirmation extends Error {
     message: string,
     readonly days: number,
     readonly confirmation: string,
+    readonly modified?: string,
   ) {
     super(message);
   }
@@ -71,7 +72,7 @@ export async function request(path: string, options: RequestInit & { timeoutMs?:
       Number.isInteger(data.history_days) &&
       typeof data.confirmation === 'string'
     )
-      throw new HistoryConfirmation(data.error, data.history_days, data.confirmation);
+      throw new HistoryConfirmation(data.error, data.history_days, data.confirmation, data.modified);
     // 保留服务端错误码（例如 WebDAV 冲突），供界面提供针对性的重试操作。
     const error = new Error(data.error || tr('请求失败。请检查本地服务和配置。')) as Error & {
       code?: string;

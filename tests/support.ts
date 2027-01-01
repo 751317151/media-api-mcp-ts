@@ -49,6 +49,8 @@ export async function davServer(
     beforeGet?: () => Promise<void>;
     beforePut?: () => Promise<void>;
     getBytes?: Buffer;
+    headModified?: string;
+    getModified?: string;
     chunked?: boolean;
     noEtag?: boolean;
     redirect?: boolean;
@@ -99,6 +101,7 @@ export async function davServer(
       }
       res.writeHead(200, {
         ...(options.noEtag ? {} : { etag: state.etag ?? '' }),
+        ...(options.headModified ? { 'last-modified': options.headModified } : {}),
         'content-length': String(Buffer.byteLength(state.text)),
       });
       res.end();
@@ -122,6 +125,7 @@ export async function davServer(
       }
       res.writeHead(200, {
         ...(options.noEtag ? {} : { etag: state.etag ?? '' }),
+        ...(options.getModified ? { 'last-modified': options.getModified } : {}),
         ...(options.chunked ? {} : { 'content-length': String(Buffer.byteLength(state.text)) }),
       });
       if (options.chunked) res.write('');

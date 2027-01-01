@@ -189,7 +189,12 @@ describe('console WebDAV sync', () => {
   it('binds history cleanup confirmation to the local and remote copies, even without an ETag', async () => {
     const cfg = starter('https://example.org/v1', 'one', 'studio', 'none');
     const local = JSON.stringify(cfg);
-    const dav = await davServer({ text: JSON.stringify({ ...cfg, history_days: 7 }), noEtag: true });
+    const modified = 'Fri, 01 Jan 2027 03:14:32 GMT';
+    const dav = await davServer({
+      text: JSON.stringify({ ...cfg, history_days: 7 }),
+      noEtag: true,
+      getModified: modified,
+    });
     setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
     const { config, root, send } = await consoleFixture();
     await writeFile(config, local);
@@ -199,12 +204,17 @@ describe('console WebDAV sync', () => {
     const { revision } = await (await send('/api/state', 'GET')).json();
     const pull = (confirm_history?: string) =>
       send('/api/webdav', 'POST', { action: 'pull', revision, force: true, confirm_history });
+    expect(await (await send('/api/webdav?review=1', 'GET')).json()).toMatchObject({
+      modified,
+      remote_revision: expect.any(String),
+    });
     const first = await pull();
     expect(first.status).toBe(409);
     const warning = await first.json();
     expect(warning).toMatchObject({
       code: 'history_confirmation',
       history_days: 7,
+      modified,
       confirmation: expect.any(String),
     });
     const edited = JSON.stringify({ ...cfg, history_days: 60 });
@@ -255,6 +265,61 @@ describe('console WebDAV sync', () => {
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: 'WebDAV 请求格式无效。' });
   });
+  it('reports the actual direction of Sync now separately from the last successful transfer', async () => {
+    const dav = await davServer();
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    const local = starter('https://example.org/v1', 'one', 'studio', 'none');
+    await writeFile(config, JSON.stringify(local));
+    const sync = async () => {
+      const { revision } = await (await send('/api/state', 'GET')).json();
+      const response = await send('/api/webdav', 'POST', { action: 'sync', revision });
+      expect(response.status).toBe(200);
+      return (await response.json()).webdav;
+    };
+    expect(await sync()).toMatchObject({ transferred: 'push', synced: true });
+    const current = await sync();
+    expect(current).toMatchObject({ last_action: 'push', plan: 'current' });
+    expect(current).not.toHaveProperty('transferred');
+    dav.state.text = JSON.stringify({ ...local, max_concurrency: 9 });
+    dav.state.etag = '"changed"';
+    expect(await sync()).toMatchObject({ transferred: 'pull', synced: true });
+    expect(await readFile(config, 'utf8')).toBe(dav.state.text);
+    await writeFile(config, JSON.stringify(local));
+    dav.state.etag = '"another-change"';
+    const conflict = await sync();
+    expect(conflict).toMatchObject({ plan: 'conflict', last_action: 'pull' });
+    expect(conflict).not.toHaveProperty('transferred');
+    expect(await readFile(config, 'utf8')).toBe(JSON.stringify(local));
+    expect(dav.state.puts).toHaveLength(1);
+  });
+  it('uses a valid backup time from either HEAD or GET and rechecks a synced file before confirmation', async () => {
+    const text = JSON.stringify(starter('https://example.org/v1', 'one', 'studio', 'none'));
+    const modified = 'Fri, 01 Jan 2027 03:14:32 GMT';
+    const options = { text, headModified: modified, getModified: 'invalid' };
+    const dav = await davServer(options);
+    setEnv({ MEDIA_API_WEBDAV_URL: dav.url, MEDIA_API_WEBDAV_PATH: 'config.json' });
+    const { config, send } = await consoleFixture();
+    await writeFile(config, text);
+    const review = async () => (await send('/api/webdav?review=1', 'GET')).json();
+    const first = await review();
+    expect(first.modified).toBe(modified);
+    const pull = await send('/api/webdav', 'POST', {
+      action: 'pull',
+      revision: first.local_revision,
+      remote_revision: first.remote_revision,
+    });
+    expect(pull.status).toBe(200);
+    const count = dav.state.requests.length;
+    expect(await review()).toMatchObject({ modified, synced: true });
+    expect(dav.state.requests.slice(count)).toEqual(['HEAD /config.json']);
+    options.headModified = '0';
+    options.getModified = 'Fri, 01 Jan 2027 03:15:12 GMT';
+    expect(await review()).toMatchObject({ modified: options.getModified, synced: true });
+    expect(dav.state.requests.slice(-2)).toEqual(['HEAD /config.json', 'GET /config.json']);
+    options.getModified = '0';
+    expect((await review()).modified).toBeNull();
+  });
   it('pushes, detects remote conflicts, forces uploads and pulls with backup protection', async () => {
     const dav = await davServer({ path: 'sync/config.json' });
     setEnv({
@@ -278,6 +343,8 @@ describe('console WebDAV sync', () => {
       synced: false,
     });
     const state = await (await send('/api/state', 'GET')).json();
+    const absent = await (await send('/api/webdav?review=1', 'GET')).json();
+    expect(absent).toMatchObject({ exists: false, remote_revision: expect.any(String) });
     const stale = await send('/api/webdav', 'POST', { action: 'push', revision: 'stale' });
     expect(stale.status).toBe(409);
     const pushed = await send('/api/webdav', 'POST', { action: 'push', revision: state.revision });
@@ -290,10 +357,32 @@ describe('console WebDAV sync', () => {
       synced: true,
     });
     expect(dav.state.text).toBe(await readFile(config, 'utf8'));
+    const appeared = await send('/api/webdav', 'POST', {
+      action: 'push',
+      revision: state.revision,
+      remote_revision: absent.remote_revision,
+      force: true,
+    });
+    expect(appeared.status).toBe(409);
+    expect(await appeared.json()).toMatchObject({ code: 'webdav_review_expired' });
+    expect(dav.state.puts).toHaveLength(1);
+    const reviewed = await (await send('/api/webdav?review=1', 'GET')).json();
+    expect(reviewed.remote_revision).toMatch(/^[0-9a-f]{64}$/);
     // 其他设备修改远端后，普通上传会被拒绝并返回冲突码；强制上传才覆盖远端。
     const external = { ...first, history_days: 11 };
     dav.state.text = JSON.stringify(external);
     dav.state.etag = '"external"';
+    for (const action of ['pull', 'push']) {
+      const changed = await send('/api/webdav', 'POST', {
+        action,
+        revision: pushedBody.revision,
+        force: true,
+        remote_revision: reviewed.remote_revision,
+      });
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ code: 'webdav_review_expired' });
+    }
+    expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(first);
     const conflict = await send('/api/webdav', 'POST', {
       action: 'push',
       revision: pushedBody.revision,
@@ -419,6 +508,13 @@ describe('console WebDAV sync', () => {
     const { revision } = await (await send('/api/state', 'GET')).json();
     const post = (action: string, force = false) =>
       send('/api/webdav', 'POST', { revision, action, force });
+    const { remote_revision } = await (await send('/api/webdav?review=1', 'GET')).json();
+    const reviewed = (action: string) => send('/api/webdav', 'POST', { revision, action, remote_revision });
+    expect(await (await reviewed('push')).json()).toMatchObject({ code: 'webdav_unverified' });
+    dav.state.text = `${text}\n`;
+    expect(await (await reviewed('pull')).json()).toMatchObject({ code: 'webdav_review_expired' });
+    dav.state.text = text;
+    expect((await reviewed('pull')).status).toBe(200);
     expect((await (await post('pull')).json()).webdav.synced).toBe(false);
     expect((await post('push')).status).toBe(409);
     expect(await (await post('push', true)).json()).toMatchObject({ code: 'webdav_unverified' });

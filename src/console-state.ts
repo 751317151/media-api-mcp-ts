@@ -423,10 +423,18 @@ export async function webdavStatus(
   path: string,
   expected?: string,
   signal?: AbortSignal,
-  pullIfSafe = false,
+  mode: 'status' | 'pullIfSafe' | 'review' = 'status',
 ): Promise<WebDavStatus> {
   const settings = await resolveWebdav(path, expected);
-  return statusFor(path, settings && { ...settings, signal }, pullIfSafe);
+  return statusFor(path, settings && { ...settings, signal }, mode);
+}
+// 强 ETag 不可用时，绑定预检已读取的文件内容。时间仅用于展示。
+function remoteRevision(exists: boolean, etag: string | null, text?: string) {
+  return revision(JSON.stringify(exists ? [etag, etag ? null : text] : []));
+}
+function checkRemote(expected: string | undefined, exists: boolean, etag: string | null, text?: string) {
+  if (expected && expected !== remoteRevision(exists, etag, text))
+    fail('远端备份已变化，请重新核对备份时间后再试。', undefined, 'webdav_review_expired');
 }
 async function snapshot(settings: WebDavSettings, text: string) {
   const local = revision(text);
@@ -471,6 +479,7 @@ function lockedStatus(
     path: settings.path,
     exists: true,
     etag: file.etag,
+    ...(file.modified && { modified: file.modified }),
     bytes: Buffer.byteLength(file.text),
     synced: false,
     local_revision,
@@ -485,7 +494,7 @@ function lockedStatus(
 async function statusFor(
   path: string,
   settings?: WebDavSettings,
-  pullIfSafe = false,
+  mode: 'status' | 'pullIfSafe' | 'review' = 'status',
 ): Promise<WebDavStatus> {
   if (!settings) return { configured: false };
   const record = await readWebDavSync(path);
@@ -510,13 +519,22 @@ async function statusFor(
       text === undefined && existsSync(`${path}.bak`),
     );
     // 马上拉取时由传输本身检查并解密，避免对同一版本重复下载和派生密钥。
-    const transferring = pullIfSafe && plan === 'pull' && !settings.vaultUnavailable;
+    const transferring = mode === 'pullIfSafe' && plan === 'pull' && !settings.vaultUnavailable;
+    const review = mode === 'review';
+    let reviewedFile: Awaited<ReturnType<typeof webdavGet>> | undefined;
     if (
       remote.exists &&
       !transferring &&
-      (settings.vaultUnavailable || !sync?.revision || !remote.etag || remote.etag !== sync.etag)
+      (settings.vaultUnavailable ||
+        !sync?.revision ||
+        !remote.etag ||
+        remote.etag !== sync.etag ||
+        (review && !remote.modified))
     ) {
       const downloaded = await webdavGet(settings, remote.etag);
+      reviewedFile = downloaded;
+      // 部分服务只在 GET 中提供修改时间。无强 ETag 时优先使用与下载内容一起返回的时间。
+      if (downloaded.modified) remote.modified = downloaded.modified;
       if (await needsUnlock(settings, downloaded.text))
         return { ...base, ...remote, ...lockedStatus(settings, downloaded, local_revision) };
     }
@@ -526,6 +544,15 @@ async function statusFor(
       ...remote,
       synced: plan === 'current',
       plan,
+      ...(review
+        ? {
+            remote_revision: remoteRevision(
+              remote.exists,
+              reviewedFile?.etag ?? remote.etag,
+              reviewedFile?.text,
+            ),
+          }
+        : {}),
       local_revision,
       ...(settings.vault ? { sync_revision: stamp } : {}),
     };
@@ -544,7 +571,7 @@ async function finishSync(
   local: string,
   action: 'push' | 'pull',
   stamp = local,
-) {
+): Promise<WebDavStatus> {
   try {
     await writeWebDavSync(path, {
       synced_at: Date.now(),
@@ -561,6 +588,7 @@ async function finishSync(
       url: settings.url,
       path: settings.path,
       synced: false,
+      transferred: action,
       local_revision: local,
       error: localize(
         '配置已传输，但无法保存同步记录。请先核对两端配置。',
@@ -569,7 +597,7 @@ async function finishSync(
     };
   }
   // 传输已完成。即使后续远端核对失败，也要让控制台发现刚写入的本地配置。
-  return { local_revision: local, ...(await statusFor(path, settings)) };
+  return { local_revision: local, transferred: action, ...(await statusFor(path, settings)) };
 }
 // 上传当前本地配置到 WebDAV；沿用本地修订号保护，并记录远端 ETag 以发现其他设备的修改。
 export async function webdavPush(
@@ -578,6 +606,7 @@ export async function webdavPush(
   force = false,
   connection?: string,
   auto?: AutoTransfer,
+  reviewed?: string,
 ) {
   // 不在网络请求期间持有配置写锁，同一份配置的多进程传输单独互斥。
   return withFileLock(`${path}.webdav.lock`, async () => {
@@ -595,9 +624,11 @@ export async function webdavPush(
     const record = await readWebDavSync(path);
     const sync = sameTarget(record, settings) ? record : undefined;
     const remote = await webdavInfo(settings);
+    if (!remote.exists || remote.etag) checkRemote(reviewed, remote.exists, remote.etag);
     // 强制上传只跳过共同基线检查。先验证即将被覆盖的文件，PUT 必须指向同一强版本。
     if (remote.exists) {
       const downloaded = await webdavGet(settings, remote.etag);
+      if (!remote.etag) checkRemote(reviewed, true, downloaded.etag, downloaded.text);
       if (await needsUnlock(settings, downloaded.text)) locked();
       if (!encryptedFile(downloaded.text)) remoteConfig(downloaded.text);
       if (!remote.etag)
@@ -643,6 +674,7 @@ export class HistoryConfirmation extends Problem {
   constructor(
     readonly days: number,
     readonly confirmation: string,
+    readonly modified?: string,
   ) {
     super(translate('请先确认提交历史保留策略的变化。'));
   }
@@ -679,12 +711,14 @@ export async function webdavPull(
   confirmed?: string,
   connection?: string,
   auto?: AutoTransfer,
+  reviewed?: string,
 ) {
   return withFileLock(`${path}.webdav.lock`, async () => {
     const settings = await resolveWebdav(path, connection);
     requireThat(settings, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
     settings.signal = auto?.signal;
     const downloaded = await webdavGet(settings, auto?.etag);
+    checkRemote(reviewed, true, downloaded.etag, downloaded.text);
     requireVault(settings);
     let payload: Awaited<ReturnType<typeof unseal>>;
     try {
@@ -727,7 +761,7 @@ export async function webdavPull(
       if (auto && changesKeyTarget(prev ? configFromText(prev) : undefined, cfg))
         fail('请手动拉取并核对环境变量密钥对应的接口地址。', undefined, 'webdav_credentials');
       if (!confirmed && needsHistoryConfirmation(path, prev, cfg))
-        throw new HistoryConfirmation(cfg.history_days, confirmation);
+        throw new HistoryConfirmation(cfg.history_days, confirmation, downloaded.modified);
       await installRemote(path, prev, cfg, remote, auto?.signal);
     });
     return finishSync(path, settings, remote.etag, target, 'pull', stamp);
@@ -762,7 +796,12 @@ export async function webdavUnlock(path: string, body: unknown) {
       const record = await readWebDavSync(path);
       const baseline = !settings.vaultUnavailable && sameTarget(record, settings) ? record : undefined;
       const local = await snapshot(settings, prev);
-      const info = { exists: true, etag: file.etag, modified: null, bytes: Buffer.byteLength(file.text) };
+      const info = {
+        exists: true,
+        etag: file.etag,
+        modified: file.modified ?? null,
+        bytes: Buffer.byteLength(file.text),
+      };
       const plan = planWebdav(
         info,
         baseline,
@@ -805,7 +844,7 @@ export async function webdavUnlock(path: string, body: unknown) {
 }
 // “立即同步”仅执行能够安全确定方向的操作。没有共同基线时交由用户选择。
 export async function syncNow(path: string, expected: string, connection?: string) {
-  const info = await webdavStatus(path, connection, undefined, true);
+  const info = await webdavStatus(path, connection, undefined, 'pullIfSafe');
   requireThat(info.configured, '未配置 WebDAV。请在系统设置中保存连接，或设置 MEDIA_API_WEBDAV_URL。');
   if (info.error) return info;
   if (info.local_revision !== expected) throw new Conflict();

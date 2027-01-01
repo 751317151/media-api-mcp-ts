@@ -12,11 +12,12 @@ import { createDavMock } from './ui-support.mjs';
 export async function checkUnlock({ context, base, root, assets, shots }) {
   const dav = createDavMock();
   const config = join(base, 'settings', 'unlock.json');
-  const passphrase = randomBytes(20).toString('hex');
+  const passphrase = '山间月色';
   const plain = JSON.stringify(starter('https://example.org/v1', 'unlocked-model', 'remote', 'none'));
   const encrypted = await seal({ passphrase, revisionKey: randomBytes(32) }, plain, []);
   dav.state.text = encrypted;
   dav.state.etag = '"encrypted"';
+  dav.state.modified = 'Fri, 01 Jan 2027 02:05:47 GMT';
   let local;
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -46,6 +47,10 @@ export async function checkUnlock({ context, base, root, assets, shots }) {
     });
     await page.goto(local.url);
     await dialog.waitFor();
+    await dialog
+      .locator('.confirm-fact')
+      .filter({ hasText: /远端备份时间.*:47/ })
+      .waitFor();
     const password = dialog.getByLabel('同步密码', { exact: true });
     const remember = dialog.getByRole('checkbox', { name: '在此设备记住密码' });
     assert.ok(await remember.isChecked());
@@ -64,6 +69,9 @@ export async function checkUnlock({ context, base, root, assets, shots }) {
     for (const name of ['上传到 WebDAV', '从 WebDAV 拉取', '立即同步'])
       assert.ok(await button(name).isDisabled());
     await button('解锁 WebDAV 配置').click();
+    await password.fill('123');
+    await button('解锁并同步').click();
+    await dialog.getByRole('alert').filter({ hasText: '至少需要 4 个字符' }).waitFor();
     await password.fill('an unrelated wrong password');
     await button('解锁并同步').click();
     await dialog.getByRole('alert').filter({ hasText: '无法解密' }).waitFor();

@@ -60,7 +60,9 @@ const en: Record<string, string> = {
     'The remote file changed. Refresh WebDAV status and unlock it again.',
   '本机已有不同的 API 密钥，请核对后手动拉取。':
     'A different API key already exists locally. Review it before pulling manually.',
-  '同步密码至少需要 12 个字符。': 'Use at least 12 characters for the sync passphrase.',
+  '同步密码至少需要 4 个字符。': 'Use at least 4 characters for the sync passphrase.',
+  '远端备份已变化，请重新核对备份时间后再试。':
+    'The remote backup has changed. Review its timestamp again before retrying.',
   '首次启用或更改连接时，请输入独立的同步密码。':
     'Enter a separate sync passphrase when enabling encryption or changing connections.',
   '同步密码不能与 WebDAV 密码相同。': 'Choose a sync passphrase different from your WebDAV password.',

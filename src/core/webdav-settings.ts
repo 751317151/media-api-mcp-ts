@@ -3,6 +3,7 @@ import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { fail, requireThat, SERVICE } from './errors.js';
+import { validSyncPassphrase } from './limits.js';
 import { translate } from './locale.js';
 import { defaultPath, type WebDavSettings, webdavInfo, webdavLocation, webdavSettings } from './webdav.js';
 import { type SyncVault, secretError } from './webdav-secrets.js';
@@ -74,8 +75,7 @@ export function forgetWebdavSession(config: string) {
   sessions.delete(resolve(config));
 }
 export function makeVault(passphrase: string, password?: string): SyncVault {
-  if ([...passphrase.trim()].length < 12 || passphrase.length > 256 || passphrase.includes('\0'))
-    secretError('同步密码至少需要 12 个字符。');
+  if (!validSyncPassphrase(passphrase)) secretError('同步密码至少需要 4 个字符。');
   if (passphrase === password) secretError('同步密码不能与 WebDAV 密码相同。');
   return { passphrase, revisionKey: randomBytes(32) };
 }
@@ -83,7 +83,7 @@ async function readVault(config: string, item: Local): Promise<SyncVault> {
   try {
     const raw = await (await vaultEntry(config, item)).getPassword();
     const [passphrase, revisionKey] = z
-      .tuple([z.string().min(12).max(256), z.string().regex(/^[a-f0-9]{64}$/)])
+      .tuple([z.string().refine(validSyncPassphrase), z.string().regex(/^[a-f0-9]{64}$/)])
       .parse(JSON.parse(raw ?? ''));
     return { passphrase, revisionKey: Buffer.from(revisionKey, 'hex') };
   } catch {

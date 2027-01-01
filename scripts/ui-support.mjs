@@ -59,6 +59,7 @@ export function createDavMock(path = '/ui-config.json') {
       if (state.text === null) return res.writeHead(404).end();
       res.writeHead(200, {
         etag: state.etag,
+        ...(state.modified ? { 'last-modified': state.modified } : {}),
         'content-length': String(Buffer.byteLength(state.text)),
       });
       return res.end(req.method === 'GET' ? state.text : undefined);

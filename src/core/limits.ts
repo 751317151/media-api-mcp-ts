@@ -8,5 +8,9 @@ export const MAX_TAG_BATCH = GALLERY_PAGE_SIZE;
 export const ACTIVITY_PAGE_SIZE = 10;
 export const DEFAULT_HISTORY_DAYS = 30;
 export const MAX_HISTORY_DAYS = 365;
+// 按 Unicode 码点检查有效长度，保留密码本身的首尾空格。
+export function validSyncPassphrase(value: string) {
+  return value.length <= 256 && !value.includes('\0') && [...value.trim()].length >= 4;
+}
 export const VERSION = '0.2.0';
 export const SERVICE = 'media-api-mcp-ts';

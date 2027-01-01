@@ -148,6 +148,7 @@ export async function checkRestore(
   };
   try {
     await button('上传到 WebDAV').click();
+    await confirmBox().getByText('暂无远端备份', { exact: true }).waitFor();
     await answerConfirm('上传');
     await waitForMock(pendingDav, 'WebDAV upload');
     await button('高级 JSON').click();
@@ -165,20 +166,25 @@ export async function checkRestore(
   const remoteConfig = { ...example, history_days: 31 };
   davState.text = JSON.stringify(remoteConfig);
   davState.etag = '"ui-remote"';
+  davState.modified = 'Fri, 01 Jan 2027 01:02:37 GMT';
   await button('上传到 WebDAV').click();
+  await confirmBox().locator('.confirm-fact').filter({ hasText: /:37/ }).waitFor();
   await answerConfirm('上传');
   await confirmBox().waitFor();
   assert.match(await confirmBox().innerText(), /其他设备修改/);
+  assert.match(await confirmBox().locator('.confirm-fact').innerText(), /:37/);
   await answerConfirm('强制上传');
   await page.getByText('已上传配置到 WebDAV。', { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(davState.text), draft);
   assert.equal(await editor.inputValue(), unsavedJson);
   davState.text = switched;
   davState.etag = '"ui-off"';
+  davState.modified = 'Fri, 01 Jan 2027 01:02:43 GMT';
   await button('从 WebDAV 拉取').click();
   await confirmBox().getByRole('button', { name: '拉取', exact: true }).click();
   await confirmBox().getByRole('button', { name: '拉取并确认清理' }).waitFor();
   assert.match(await confirmBox().innerText(), /立即清除该配置下所有项目/);
+  assert.match(await confirmBox().locator('.confirm-fact').innerText(), /:43/);
   await answerConfirm('拉取并确认清理', false);
   assert.equal(await editor.inputValue(), unsavedJson);
   assert.deepEqual(await readConfig(), draft);

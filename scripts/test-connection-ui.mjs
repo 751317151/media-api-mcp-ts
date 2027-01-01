@@ -58,13 +58,15 @@ export async function checkConnection({ page, button, capture, system, answerCon
   await encrypted.check();
   assert.equal(await secret.getAttribute('type'), 'password');
   assert.equal(await repeated.getAttribute('type'), 'password');
-  await secret.fill('short');
+  assert.equal(await secret.getAttribute('placeholder'), '至少 4 个字符');
+  await secret.fill('123');
   await button('保存 WebDAV 设置').click();
   await page.getByRole('alert').filter({ hasText: '同步密码至少需要' }).waitFor();
-  await secret.fill('test-sync-only');
+  await secret.fill('1234');
   await repeated.fill('wrong-confirmation');
   await button('保存 WebDAV 设置').click();
   await page.getByRole('alert').filter({ hasText: '同步密码不一致' }).waitFor();
+  await secret.fill('test-sync-only');
   await repeated.fill('test-sync-only');
   await davUser.fill('demo');
   await davPassword.fill('test-sync-only');
