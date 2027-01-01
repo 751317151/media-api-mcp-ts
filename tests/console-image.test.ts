@@ -208,7 +208,8 @@ describe('confirmed console image generation', () => {
       release();
     }
     const lookupStatus = async () => await (await lookup(request_id)).json();
-    await expect.poll(async () => (await lookupStatus()).phase).toBe('completed');
+    // 断开页面后仍要保存图片和任务记录，慢速磁盘上可能超过默认的 1 秒轮询期限。
+    await expect.poll(async () => (await lookupStatus()).phase, { timeout: 5_000 }).toBe('completed');
     const result = await lookupStatus();
     expect(result.assets).toHaveLength(1);
     expect(await readFile(join(dir, result.assets[0].relative_path.split('/').at(-1)))).toEqual(output);

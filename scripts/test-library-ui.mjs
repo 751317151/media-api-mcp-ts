@@ -212,10 +212,15 @@ async function checkGallery({ page, button, loadedAssets, capture }, savedName, 
   const info = await details.locator('.asset-info').boundingBox();
   assert.ok(stage.x + stage.width <= info.x + 1);
   await capture('asset-details', false);
+  // Blob 链接触发下载，无需等待页面导航。只给浏览器处理首次下载留出额外时间。
+  const original = details.getByRole('link', { name: '下载原图' });
+  const originalUrl = await original.getAttribute('href');
+  const downloadTimeout = 60_000;
   const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    details.getByRole('link', { name: '下载原图' }).click(),
+    page.waitForEvent('download', { timeout: downloadTimeout }),
+    original.click({ noWaitAfter: true, timeout: downloadTimeout }),
   ]);
+  assert.equal(download.url(), originalUrl);
   assert.equal(download.suggestedFilename(), portraitName);
   assert.deepEqual(await readFile(await download.path()), portrait);
   await download.delete();
